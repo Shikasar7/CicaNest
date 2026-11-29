@@ -436,6 +436,38 @@ export function roomFor(room: RoomPlan, kind: Kind): Piece | null {
   return best
 }
 
+/** Where one more of a piece goes: turned as it is, the nearest free spot to it; null: there is none. */
+export function besideOf(room: RoomPlan, piece: Piece): Piece | null {
+  const { w, d } = sizeOf(piece)
+  let best: Piece | null = null
+  let least = Infinity
+  for (let x = 0; x <= room.w - w; x++) {
+    for (let z = 0; z <= room.d - d; z++) {
+      const far = Math.hypot(x - piece.x, z - piece.z)
+      if (!far || far >= least) continue
+      const other: Piece = { ...piece, x, z }
+      if (!canStand(room, other)) continue
+      best = other
+      least = far
+    }
+  }
+  return best ?? roomFor(room, piece.kind)
+}
+
+/** Which way an arrow key points. */
+export type Way = 'left' | 'right' | 'up' | 'down'
+
+/** A piece a cell on, or what hangs a quarter metre on, the way an arrow key points as the room is seen: right and
+ * left along the right wall, up and down along the left one; on a wall, up and down are higher and lower. */
+export function moved<T extends Piece | Hung>(thing: T, way: Way): T {
+  if ('wall' in thing) {
+    const along = { left: -1, right: 1, up: 0, down: 0 }[way] * (thing.wall === 'left' ? -1 : 1)
+    return { ...thing, at: thing.at + along, y: thing.y + { left: 0, right: 0, up: 1, down: -1 }[way] }
+  }
+  const [dx, dz] = { left: [-1, 0], right: [1, 0], up: [0, -1], down: [0, 1] }[way]
+  return { ...thing, x: thing.x + dx, z: thing.z + dz }
+}
+
 // -- being there ---------------------------------------------------------------------------------------------
 
 /** Somewhere to be. `at`: where her feet (or her seat) are, in cells; `y`: how high, in metres; `from`: the cell

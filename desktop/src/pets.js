@@ -304,7 +304,7 @@ function petMenu({ name, docked, onTop, skins, accessories, screens = [], do: ac
 const usable = (thing, botId) => !thing.onlyFor || thing.onlyFor.includes(botId)
 
 class Pets {
-  constructor({ config, nest, petsDir, stateFile, openChat, onChange = () => {}, onMessage = () => {} }) {
+  constructor({ config, nest, petsDir, stateFile, openChat, onChange = () => {}, onMessage = () => {}, onBots = () => {} }) {
     this.config = config
     this.nest = nest
     this.petsDir = petsDir
@@ -312,6 +312,7 @@ class Pets {
     this.openChat = openChat
     this.onChange = onChange // the tray redraws its 桌宠 menu
     this.onMessage = onMessage // every "message" event, pets or not (the tray's unread count)
+    this.onBots = onBots // every "bots" event (免打扰 may have changed)
     this.overlays = new Map() // key -> { key, win, area, loaded }
     this.full = false // a full-screen app is in front: the pets step aside
     this.fullscreen = new FullscreenWatch((full) => this.setFull(full))
@@ -732,6 +733,7 @@ class Pets {
 
   event(kind, data) {
     if (kind === 'message') this.onMessage(data)
+    if (kind === 'bots') this.onBots(data)
     if (kind === 'task' || kind === 'approval') this.onWork(kind, data)
     if (kind === 'bots' && typeof data?.was === 'string' && typeof data.bot_id === 'string') this.moved(data.was, data.bot_id)
     if (!this.live().length) return

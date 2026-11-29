@@ -147,3 +147,22 @@ async def test_what_cannot_be_said(world: World) -> None:  # noqa: F811
     await world.patch_bot(WHALE, {"mode": "paused"})
     paused = await world.http.post(f"/api/desk/{WHALE}/messages", json={"text": "嗨"})
     assert (paused.status_code, paused.json()["detail"]) == (409, "阿鲸 已暂停，不会回话")
+
+
+async def test_mute_a_chat_and_it_still_comes_without_reminders(world: World) -> None:  # noqa: F811
+    first = await private_chat(world)
+    other = (await world.http.post(f"/api/desk/{WHALE}/open", json={})).json()["channel_id"]
+    listed = {b["bot_id"]: b for b in (await world.http.get("/api/desk")).json()}
+    assert listed[WHALE]["muted"] is False
+
+    on = await world.http.put(f"/api/desk/{WHALE}/muted", json={"muted": True})
+    assert on.status_code == 200 and on.json()["muted"] is True
+    listed = {b["bot_id"]: b for b in (await world.http.get("/api/desk")).json()}
+    assert listed[WHALE]["muted"] is True and listed[PONY]["muted"] is False
+    quiet = (await world.http.get("/api/desk/muted")).json()
+    assert quiet["keys"] == [f"bot:{WHALE}"]
+    assert quiet["channel_ids"] == sorted([first, other])  # every chat of hers, for the tray
+
+    assert (await world.http.put(f"/api/desk/{WHALE}/muted", json={"muted": False})).status_code == 200
+    assert (await world.http.get("/api/desk/muted")).json() == {"keys": [], "channel_ids": []}
+    assert (await world.http.put("/api/desk/nobody/muted", json={"muted": True})).status_code == 404

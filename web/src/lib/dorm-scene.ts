@@ -3,12 +3,14 @@ import * as THREE from 'three'
 import type { PetSprite } from './desktop.ts'
 import { drawFace } from './face-canvas.ts'
 import {
+  besideOf,
   canStand,
   CELL,
   cornerOf,
   FURNITURE,
   furnitureOf,
   middle,
+  moved,
   placesOf,
   roomFor,
   route,
@@ -23,6 +25,7 @@ import {
   type RoomPlan,
   type Step,
   type Turn,
+  type Way,
 } from './dorm.ts'
 import { furniture } from './dorm-furniture.ts'
 import {
@@ -69,12 +72,25 @@ const Q = 0.25
 
 const isHung = (thing: Piece | Hung): thing is Hung => 'wall' in thing
 
+function pin(model: THREE.Group, hung: Hung, off = 0.005): void {
+  const { w } = hangingOf(hung.kind)
+  const left = hung.wall === 'left'
+  model.rotation.y = left ? Math.PI / 2 : 0
+  if (left) model.position.set(off, hung.y * Q, (hung.at + w) * Q)
+  else model.position.set(hung.at * Q, hung.y * Q, off)
+}
+
 const SPEED = 0.85 // metres a second
 const FRAME_MS = 1000 / 31
 const WANDER_MS = [9_000, 22_000]
 const ACT_MS = [3_500, 8_000]
 const POKE_MS = 2200
 const ELEVATION = THREE.MathUtils.degToRad(27)
+/** Half as wide as one of them is drawn, a little more (metres). */
+const FIGURE_HALF = 0.4
+/** How far from each wall what is on it reaches into the room: the curtains and the sill of the window on the left
+ * one, pictures and the door on the far one (metres). */
+const CLEAR = { left: 0.18, far: 0.1 }
 // What gives light, and how high it is.
 const LAMPS: Partial<Record<Kind, number>> = { lamp: 1.62, lantern: 0.5, nightstand: 0.85, desk: 1.05 }
 const TURN = { home: Math.PI / 4, least: Math.PI / 4 - 0.5, most: Math.PI / 4 + 0.5 }
@@ -253,11 +269,7 @@ export class DormScene {
   }
 
   private pin(model: THREE.Group, hung: Hung, off = 0.005): void {
-    const { w } = hangingOf(hung.kind)
-    const left = hung.wall === 'left'
-    model.rotation.y = left ? Math.PI / 2 : 0
-    if (left) model.position.set(off, hung.y * Q, (hung.at + w) * Q)
-    else model.position.set(hung.at * Q, hung.y * Q, off)
+    pin(model, hung, off)
   }
 
   private drop(thing: THREE.Object3D, inside = false): void {
@@ -356,6 +368,40 @@ export class DormScene {
         }
       }
     }
+  }
+
+  /** Taken up from the list of what is in the room, not on the picture. */
+  select(thing: Piece | Hung | null): void {
+    const { pieces, look } = this.room
+    this.choose(thing && (isHung(thing) ? look.hung.includes(thing) : pieces.includes(thing)) ? thing : null)
+  }
+
+  /** One more of what is taken up, as near to it as there is room; false: there is none. */
+  copy(): boolean {
+    const old = this.chosen
+    if (!old) return false
+    if (isHung(old)) return this.hang(old.kind)
+    const piece = besideOf(this.room, old)
+    if (!piece) return false
+    this.furnish({ ...this.room, pieces: [...this.room.pieces, piece] })
+    this.choose(piece)
+    this.tell()
+    return true
+  }
+
+  /** What is taken up a cell on (a quarter metre, on a wall), the way an arrow key points; false: it may not go
+   * there. */
+  nudge(way: Way): boolean {
+    const old = this.chosen
+    if (!old) return false
+    const now = moved(old, way)
+    const may = isHung(now)
+      ? canHang(this.room, this.room.look.hung, now, old as Hung)
+      : canStand(this.room, now, old as Piece)
+    if (!may) return false
+    this.put<Piece | Hung>(old, now)
+    this.tell()
+    return true
   }
 
   private put<T extends Piece | Hung>(old: T, thing: T): void {
@@ -687,9 +733,24 @@ export class DormScene {
     const calm = walking || still() ? 0 : Math.sin(now / 540 + guest.id.length)
     figure.card.rotation.y = this.turn
     figure.card.scale.set(walking && figure.back ? -1 : 1, 1 + calm * 0.009, 1)
-    figure.card.position.y = poked ? Math.abs(Math.sin(now / 130)) * 0.08 : 0
+    const out = this.clear(figure.root.position)
+    figure.card.position.copy(out)
+    figure.card.position.y += poked ? Math.abs(Math.sin(now / 130)) * 0.08 : 0
+    figure.props.position.copy(out)
     figure.hit.rotation.y = figure.props.rotation.y = this.turn
     this.stir(figure, now)
+  }
+
+  /** How far her card is drawn towards the camera, to be clear of the walls. The card stands upright, turned to
+   * the camera, so beside a wall half of it reaches back into the wall, and the window, the curtains or a picture
+   * there would be drawn over her. The camera sees no depth: moved straight towards it, she looks just the same. */
+  private clear(feet: THREE.Vector3): THREE.Vector3 {
+    const [sin, cos] = [Math.sin(this.turn), Math.cos(this.turn)]
+    const toward = new THREE.Vector3(sin * Math.cos(ELEVATION), Math.sin(ELEVATION), cos * Math.cos(ELEVATION))
+    // Her left edge as seen goes towards the left wall, her right edge towards the far one.
+    const left = (CLEAR.left - feet.x + FIGURE_HALF * cos) / toward.x
+    const far = (CLEAR.far - feet.z + FIGURE_HALF * sin) / toward.z
+    return toward.multiplyScalar(Math.max(0, this.room.open ? 0 : left, far))
   }
 
   /** What she has in her hand, or what is going on where she is. */
@@ -754,36 +815,7 @@ export class DormScene {
   private look(): void {
     const { clientWidth, clientHeight } = this.canvas
     if (!clientWidth || !clientHeight) return
-    const [w, d] = [this.room.w * CELL, this.room.d * CELL]
-    const to = new THREE.Vector3(w / 2, WALL_H * 0.36, d / 2)
-    this.camera.position.set(
-      to.x + Math.sin(this.turn) * Math.cos(ELEVATION) * 20,
-      to.y + Math.sin(ELEVATION) * 20,
-      to.z + Math.cos(this.turn) * Math.cos(ELEVATION) * 20,
-    )
-    this.camera.near = 1
-    this.camera.far = 60
-    this.camera.lookAt(to)
-    this.camera.updateMatrixWorld()
-    const view = this.camera.matrixWorldInverse
-    const box = new THREE.Box2()
-    for (const x of [-0.2, w]) {
-      for (const z of [-0.2, d]) {
-        for (const y of [-0.24, x < 0 || z < 0 ? WALL_H + 0.1 : 0]) {
-          const p = new THREE.Vector3(x, y, z).applyMatrix4(view)
-          box.expandByPoint(new THREE.Vector2(p.x, p.y))
-        }
-      }
-    }
-    const size = box.getSize(new THREE.Vector2())
-    const centre = box.getCenter(new THREE.Vector2())
-    const across = Math.max(size.x * 1.04, (size.y * 1.06 * clientWidth) / clientHeight) / this.zoom
-    const tall = (across * clientHeight) / clientWidth
-    this.camera.left = centre.x - across / 2
-    this.camera.right = centre.x + across / 2
-    this.camera.top = centre.y + tall / 2
-    this.camera.bottom = centre.y - tall / 2
-    this.camera.updateProjectionMatrix()
+    frame(this.camera, this.room, this.turn, clientWidth / clientHeight, this.zoom)
   }
 
   private listen(): void {
@@ -995,6 +1027,87 @@ function puffs(color: string, x: number, y: number, z: number, rise: number): TH
     dot.userData = { x, y, rise, n }
     return dot
   })
+}
+
+/** The camera on the whole room, as large as it goes in a picture `aspect` wide for each unit high. */
+function frame(camera: THREE.OrthographicCamera, room: RoomPlan, turn: number, aspect: number, zoom = 1): void {
+  const [w, d] = [room.w * CELL, room.d * CELL]
+  const to = new THREE.Vector3(w / 2, WALL_H * 0.36, d / 2)
+  camera.position.set(
+    to.x + Math.sin(turn) * Math.cos(ELEVATION) * 20,
+    to.y + Math.sin(ELEVATION) * 20,
+    to.z + Math.cos(turn) * Math.cos(ELEVATION) * 20,
+  )
+  camera.near = 1
+  camera.far = 60
+  camera.lookAt(to)
+  camera.updateMatrixWorld()
+  const view = camera.matrixWorldInverse
+  const box = new THREE.Box2()
+  for (const x of [-0.2, w]) {
+    for (const z of [-0.2, d]) {
+      for (const y of [-0.24, x < 0 || z < 0 ? WALL_H + 0.1 : 0]) {
+        const p = new THREE.Vector3(x, y, z).applyMatrix4(view)
+        box.expandByPoint(new THREE.Vector2(p.x, p.y))
+      }
+    }
+  }
+  const size = box.getSize(new THREE.Vector2())
+  const centre = box.getCenter(new THREE.Vector2())
+  const across = Math.max(size.x * 1.04, size.y * 1.06 * aspect) / zoom
+  const tall = across / aspect
+  camera.left = centre.x - across / 2
+  camera.right = centre.x + across / 2
+  camera.top = centre.y + tall / 2
+  camera.bottom = centre.y - tall / 2
+  camera.updateProjectionMatrix()
+}
+
+/** Small pictures of whole rooms furnished, by day and as they are first seen, for choosing a preset. */
+export function roomPictures(rooms: RoomPlan[], width = 240, height = 160): string[] {
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true })
+  renderer.setSize(width, height, false)
+  renderer.setPixelRatio(Math.min(2, window.devicePixelRatio))
+  const l = LIGHTS.day
+  const out = rooms.map((room) => {
+    const scene = new THREE.Scene()
+    const sun = new THREE.DirectionalLight(l.sun, l.power)
+    sun.position.set((room.w * CELL) / 2 + 5, 9, (room.d * CELL) / 2 + 2.6)
+    sun.target.position.set((room.w * CELL) / 2, 0, (room.d * CELL) / 2)
+    scene.add(sun, sun.target, new THREE.HemisphereLight(l.sky, l.ground, l.fill))
+    const built = shell(room)
+    built.dress(room.look)
+    if (built.sky) (built.sky.material as THREE.MeshBasicMaterial).map = skyTexture('day')
+    scene.add(built.group)
+    for (const piece of room.pieces) {
+      const model = furniture(piece.kind)
+      const corner = cornerOf(piece)
+      model.position.set(corner.x * CELL, 0, corner.z * CELL)
+      model.rotation.y = (piece.turn * Math.PI) / 2
+      scene.add(model)
+    }
+    for (const hung of room.look.hung) {
+      const model = hanging(hung.kind)
+      pin(model, hung)
+      scene.add(model)
+    }
+    const camera = new THREE.OrthographicCamera()
+    frame(camera, room, TURN.home, width / height)
+    renderer.render(scene, camera)
+    const picture = renderer.domElement.toDataURL('image/png')
+    scene.traverse((part) => {
+      if (!(part instanceof THREE.Mesh || part instanceof THREE.LineSegments)) return
+      part.geometry.dispose()
+      for (const material of [part.material].flat() as THREE.MeshBasicMaterial[]) {
+        material.map?.dispose()
+        material.dispose()
+      }
+    })
+    return picture
+  })
+  renderer.dispose()
+  renderer.forceContextLoss()
+  return out
 }
 
 /** Small pictures of the furniture and of what hangs, for the cupboard they are taken from. */

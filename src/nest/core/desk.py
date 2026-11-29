@@ -34,6 +34,7 @@ NAME_LOOKBACK = 50
 DEFAULT_NAME = "我"
 CHOSEN = "desk_chats"  # setting: bot id -> the private chat (channel id) its desk window shows
 ORDER = "desk_order"  # setting: bot ids in the order the desk lists them
+MUTED = "desk_muted"  # setting: chats on 免打扰 (still received, never reminded of): "bot:<id>", "group:<id>"
 
 Emit = Callable[[MessageEvent | RecallEvent], Awaitable[None]]
 
@@ -146,6 +147,26 @@ async def chosen_chats(db: Database) -> dict[str, int]:
 async def order(db: Database) -> list[str]:
     stored = (await SettingsRepo(db).all()).get(ORDER)
     return [str(b) for b in stored if isinstance(b, str)] if isinstance(stored, list) else []
+
+
+def bot_key(bot_id: str) -> str:
+    return f"bot:{bot_id}"
+
+
+def group_key(group_id: int) -> str:
+    return f"group:{group_id}"
+
+
+async def muted(db: Database) -> set[str]:
+    """What is on 免打扰: her chat ("bot:<id>") or a desk group ("group:<id>")."""
+    stored = (await SettingsRepo(db).all()).get(MUTED)
+    return {str(k) for k in stored if isinstance(k, str)} if isinstance(stored, list) else set()
+
+
+async def set_muted(db: Database, key: str, on: bool) -> None:
+    keys = await muted(db)
+    keys = keys | {key} if on else keys - {key}
+    await SettingsRepo(db).set_many({MUTED: sorted(keys)})
 
 
 def sort_bots(bots: list[BotConfig], wanted: list[str]) -> list[BotConfig]:

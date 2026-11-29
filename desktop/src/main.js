@@ -20,7 +20,7 @@ const { Splash } = require('./splash')
 const { MainWindow } = require('./mainWindow')
 const { TrayController } = require('./tray')
 const { OpenBot } = require('./open-bot')
-const { Unread } = require('./unread')
+const { Unread, remind } = require('./unread')
 const { RemoteNest, pickOrigin, probe, whyNot } = require('./remote')
 const { useDoor } = require('./local-name')
 const { Pets } = require('./pets')
@@ -96,10 +96,36 @@ function run() {
   let cookieToken = null
   let mainWin = null
   let chatWin = null
-  // Her words in the chat app while you were not looking at the chat window: the tray shows how many.
+  // Her words in the chat app while you were not looking at the chat window: the tray blinks and says how
+  // many, the chat window's taskbar button flashes (Windows), the Dock icon shows the count (macOS).
+  let unreadBefore = 0
+  // Chats on 免打扰 (their channels): their words come without being counted. From nest, again on "bots".
+  let mutedChannels = new Set()
+  let mutedLoaded = false
+  const loadMuted = async () => {
+    try {
+      const res = await nest.api('GET', '/api/desk/muted')
+      if (res.status === 200 && Array.isArray(res.json?.channel_ids)) {
+        mutedChannels = new Set(res.json.channel_ids)
+        mutedLoaded = true
+      }
+    } catch {
+      // nest not up yet: the next status poll tries again
+    }
+  }
   const unread = new Unread({
     watching: () => Boolean(chatWin?.isWatched()),
-    onChange: (count) => tray?.setUnread(count),
+    muted: (channelId) => mutedChannels.has(channelId),
+    onChange: (count) => {
+      tray?.setUnread(count)
+      remind({
+        count,
+        before: unreadBefore,
+        chat: WINDOWS && chatWin?.alive() ? chatWin.win : null,
+        dock: MAC ? app.dock : null,
+      })
+      unreadBefore = count
+    },
   })
   const wanted = new OpenBot()
   let connectWin = null
@@ -911,6 +937,7 @@ function run() {
       remote: config.remote,
       onStatus: async (status) => {
         if (status.kind !== 'down') pets?.refreshIfEmpty()
+        if (status.kind !== 'down' && !mutedLoaded) void loadMuted()
         if (config.remote) {
           // Back after nest's machine (or the network) was away: reload what showed the offline page.
           if (status.kind === 'down') return
@@ -988,6 +1015,7 @@ function run() {
       openChat: (botId) => openChat(botId),
       onChange: () => tray?.render(),
       onMessage: (message) => unread.heard(message),
+      onBots: () => void loadMuted(),
     })
     pets.start()
     if (WINDOWS) startExecutor()
@@ -1016,7 +1044,7 @@ function run() {
     if (config.debugDir) {
       require('./debug').install({
         config,
-        get: () => ({ mainWin, chatWin, splash, tray, launch, nest, pets, confirmations }),
+        get: () => ({ mainWin, chatWin, splash, tray, launch, nest, pets, confirmations, unread }),
         confirmQueue,
         cancelDialog: () => dialogAbort?.abort(),
         startLaunch,

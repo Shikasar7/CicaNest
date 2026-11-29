@@ -166,6 +166,31 @@ async def test_a_companion_made_from_nothing_lives_only_on_the_desk(world: World
     assert world.bot(quiet.json()["bot_id"]).mode == "observe"
 
 
+async def test_a_new_companion_moves_into_the_bedroom_chosen_for_her(world: World) -> None:  # noqa: F811
+    bedroom = {
+        "pieces": [{"kind": "bed", "x": 1, "z": 0, "turn": 0}, {"kind": "shelf", "x": 0, "z": 6, "turn": 1}],
+        "look": {
+            "wall": "cream",
+            "floor": "walnut",
+            "hung": [{"kind": "clock", "wall": "left", "at": 14, "y": 8}],
+        },
+    }
+    made = await world.http.post("/api/companions", json={"name": "阿星", "bedroom": bedroom})
+    assert made.status_code == 201
+    bot_id = made.json()["bot_id"]
+    rooms = (await world.http.get("/api/life/rooms")).json()["rooms"]
+    assert rooms == {f"卧室:{bot_id}": bedroom}
+    # As it comes, when none is chosen; and brought to one there is already, her room is left as it is.
+    plain = await world.http.post("/api/companions", json={"name": "阿月", "bedroom": {"pieces": None}})
+    again = await world.http.post("/api/companions", json={"bot_id": bot_id, "bedroom": {"pieces": []}})
+    assert plain.status_code == 201 and again.status_code == 201
+    assert (await world.http.get("/api/life/rooms")).json()["rooms"] == rooms
+    refused = await world.http.post(
+        "/api/companions", json={"name": "阿鲸", "bedroom": {"pieces": [{"kind": "Bed"}]}}
+    )
+    assert refused.status_code == 422
+
+
 async def _two(w: World, chat: int) -> list[dict[str, Any]] | None:
     found = await rows(w, chat)
     return found if len(found) == 2 else None

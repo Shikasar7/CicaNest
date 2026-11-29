@@ -10,6 +10,8 @@ export type DeskGroup = {
   /** 长期记忆 / 学黑话 of what is said there. Absent on an older nest. */
   remember?: boolean
   slang?: boolean
+  /** 免打扰: messages still come, without a badge count or the tray blinking. Absent on an older nest. */
+  muted?: boolean
   last: { text: string; from_self: boolean; sender_name: string; sent_at: number; sticker: boolean } | null
 }
 export type Companion = { bot_id: string; name: string }

@@ -157,3 +157,18 @@ async def test_without_tools_she_makes_one_with_a_mark(world: World) -> None:  #
     [made] = (await world.http.get("/api/desk/groups")).json()
     assert made["name"] == "周末吃什么" and made["created_by"] == WHALE
     assert [m["bot_id"] for m in made["members"]] == [WHALE, PONY]
+
+
+async def test_mute_a_group(world: World) -> None:  # noqa: F811
+    group = await new_group(world)
+    assert group["muted"] is False
+    path = f"/api/desk/groups/{group['id']}"
+    muted = await world.http.patch(path, json={"muted": True})
+    assert muted.status_code == 200 and muted.json()["muted"] is True
+    assert (await world.http.get("/api/desk/groups")).json()[0]["muted"] is True
+    quiet = (await world.http.get("/api/desk/muted")).json()
+    assert quiet["keys"] == [f"group:{group['id']}"]
+    assert quiet["channel_ids"] == sorted(m["channel_id"] for m in muted.json()["members"])
+    renamed = await world.http.patch(path, json={"name": "周末出去玩"})
+    assert renamed.json()["muted"] is True  # other changes leave it as it is
+    assert (await world.http.patch(path, json={"muted": False})).json()["muted"] is False

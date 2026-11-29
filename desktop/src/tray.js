@@ -1,26 +1,30 @@
 'use strict'
 
-// The tray icon: status at a glance (ok / starting / attention / down), polled every 10 s,
+// The tray icon: status at a glance (ok / starting / attention / down; message blinks for unread words), polled every 10 s,
 // and the menu that keeps working while the window is closed.
 
 const path = require('node:path')
 const { Tray, Menu, nativeImage } = require('electron')
 
+const { Blink, trayKind } = require('./unread')
+
 const POLL_MS = 10_000
 const ICON_DIR = path.join(__dirname, '..', 'assets', 'icons')
-const KINDS = ['ok', 'starting', 'attention', 'down']
+const KINDS = ['ok', 'starting', 'attention', 'down', 'message']
 // Windows takes the .ico (all its sizes); macOS reads PNGs (tray-ok.png, picking tray-ok@2x.png on Retina).
 const ICON_TYPE = process.platform === 'win32' ? 'ico' : 'png'
 
 const isOnline = (account) => account?.status?.state === 'connected'
 
+// Accounts not online only say so in the tooltip and the menu: a paused one is often meant to be, and the
+// companions still talk in the chat app. The amber dot stays for what needs you (还没登录, 读不到).
 function summarize(accounts) {
   const total = accounts.length
   const online = accounts.filter(isOnline).length
-  if (total === 0) return { kind: 'attention', summary: '还没有添加账号' }
+  if (total === 0) return { kind: 'ok', summary: '还没有添加账号' }
   if (online === total) return { kind: 'ok', summary: `${total} 个号在线` }
-  if (online === 0) return { kind: 'attention', summary: total === 1 ? '号没上线' : `${total} 个号都没上线` }
-  return { kind: 'attention', summary: `${online} 个号在线，${total - online} 个没上线` }
+  if (online === 0) return { kind: 'ok', summary: total === 1 ? '号没上线' : `${total} 个号都没上线` }
+  return { kind: 'ok', summary: `${online} 个号在线，${total - online} 个没上线` }
 }
 
 // How the 电脑上做事 item reads in the menu (executor/index.js states).
@@ -47,12 +51,25 @@ class TrayController {
     this.timer = null
     this.refreshing = null
     this.unread = 0 // her words in the chat app you have not looked at (unread.js)
+    // While there are some, the icon blinks like QQ's: the coral dot, then the icon as it was.
+    this.blink = new Blink({ onTick: () => this.showIcon() })
   }
 
   setUnread(count) {
     if (count === this.unread) return
     this.unread = count
+    this.blink.set(count > 0 && Boolean(this.tray))
     this.render()
+  }
+
+  /** Only the picture (the blink changes it twice a second; the menu and the tooltip stay as they are). */
+  showIcon() {
+    if (!this.tray || this.tray.isDestroyed()) return
+    const kind = trayKind(this.view().kind, this.unread, this.blink.lit)
+    if (kind !== this.shownKind) {
+      this.tray.setImage(this.icons[kind])
+      this.shownKind = kind
+    }
   }
 
   start() {
@@ -61,6 +78,7 @@ class TrayController {
     )
     this.tray = new Tray(this.icons.starting)
     this.tray.on('click', () => this.actions.openChat())
+    this.blink.set(this.unread > 0)
     this.render()
     this.timer = setInterval(() => this.refresh(), POLL_MS)
   }
@@ -113,14 +131,9 @@ class TrayController {
 
   render(force = false) {
     if (!this.tray || this.tray.isDestroyed()) return
-    const { kind: state, summary } = this.view()
-    // Unread words show as the attention icon unless something is more wrong.
-    const kind = this.unread > 0 && state === 'ok' ? 'attention' : state
-    if (kind !== this.shownKind) {
-      this.tray.setImage(this.icons[kind])
-      this.shownKind = kind
-    }
-    const tip = `${this.name}：${summary}${this.unread > 0 ? ` · ${this.unread} 条未读` : ''}`
+    const { kind, summary } = this.view()
+    this.showIcon()
+    const tip = `${this.name}：${summary}${this.unread > 0 ? ` · ${this.unread} 条新消息，点一下去看看` : ''}`
     if (tip !== this.shownTip) {
       this.tray.setToolTip(tip)
       this.shownTip = tip
@@ -268,6 +281,7 @@ class TrayController {
 
   destroy() {
     clearInterval(this.timer)
+    this.blink.set(false)
     if (this.tray && !this.tray.isDestroyed()) this.tray.destroy()
     this.tray = null
   }

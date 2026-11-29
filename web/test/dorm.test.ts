@@ -3,11 +3,13 @@ import { test } from 'node:test'
 
 import {
   activityOf,
+  besideOf,
   blockedCells,
   canStand,
   cellsOf,
   cleanPieces,
   FURNITURE,
+  moved,
   path,
   placesOf,
   planOf,
@@ -194,4 +196,31 @@ test('no way into a wall or the sofa', () => {
   assert.deepEqual(path(LIVING, LIVING.door, { x: 5, z: 0 }), [])
   assert.deepEqual(path(LIVING, LIVING.door, { x: 99, z: 0 }), [])
   assert.deepEqual(path(LIVING, LIVING.door, LIVING.door), [LIVING.door])
+})
+
+test('one more of a piece comes as near to it as there is room, turned as it is', () => {
+  const room = planOf('客厅')
+  const shelf = room.pieces.find((piece) => piece.kind === 'shelf')!
+  const more = besideOf(room, shelf)!
+  assert.equal(more.kind, 'shelf')
+  assert.equal(more.turn, shelf.turn)
+  assert.ok(canStand(room, more))
+  assert.ok(Math.hypot(more.x - shelf.x, more.z - shelf.z) <= 2)
+  const full = { ...room, w: 5, d: 2, door: { x: 4, z: 0 }, pieces: [{ kind: 'sofa' as Kind, x: 0, z: 0, turn: 0 as Turn }] }
+  assert.equal(besideOf(full, full.pieces[0]), null)
+})
+
+test('arrow keys move a piece a cell, and what hangs along its wall or up and down', () => {
+  const piece: Piece = { kind: 'lamp', x: 3, z: 3, turn: 0 }
+  assert.deepEqual(
+    (['left', 'right', 'up', 'down'] as const).map((way) => moved(piece, way)).map(({ x, z }) => [x, z]),
+    [[2, 3], [4, 3], [3, 2], [3, 4]],
+  )
+  const onRight = { kind: 'clock' as const, wall: 'right' as const, at: 5, y: 5 }
+  assert.deepEqual(moved(onRight, 'right'), { ...onRight, at: 6 })
+  assert.deepEqual(moved(onRight, 'up'), { ...onRight, y: 6 })
+  const onLeft = { ...onRight, wall: 'left' as const }
+  // The left wall runs towards the one looking: further along it is further left.
+  assert.deepEqual(moved(onLeft, 'left'), { ...onLeft, at: 6 })
+  assert.deepEqual(moved(onLeft, 'down'), { ...onLeft, y: 4 })
 })

@@ -2,6 +2,7 @@ import { useId, useRef, useState, type ChangeEvent } from 'react'
 import { FileUp, ImageUp, Plus, Trash2 } from 'lucide-react'
 
 import { AvatarCropper } from '@/components/bots/AvatarCropper'
+import { BedroomField } from '@/components/chat/BedroomField'
 import { ModelSelect } from '@/components/chat/ModelSelect'
 import { Samples } from '@/components/chat/Samples'
 import { Button } from '@/components/ui/button'
@@ -10,6 +11,7 @@ import { Label } from '@/components/ui/label'
 import { NativeSelect } from '@/components/ui/native-select'
 import { Textarea } from '@/components/ui/textarea'
 import { avatarPath, sendBlob, sendJson, type AvatarView } from '@/lib/api'
+import { furnishingOf } from '@/lib/dorm-presets'
 import { useLive, useProviders } from '@/lib/live'
 import { usable } from '@/lib/models'
 import { readPicture } from '@/lib/pictures'
@@ -211,6 +213,7 @@ function Blank({ onDone }: { onDone: (botId: string) => void }) {
   const [provider, setProvider] = useState('')
   const [persona, setPersona] = useState('')
   const [picked, setPicked] = useState<Picked | null>(null)
+  const [bedroom, setBedroom] = useState('')
   const upload = useUploadAvatar()
   const [state, setState] = useState<'idle' | 'busy' | string>('idle')
   const ids = { name: useId(), model: useId(), persona: useId() }
@@ -223,6 +226,7 @@ function Blank({ onDone }: { onDone: (botId: string) => void }) {
         name: name.trim(),
         provider_id: chosen || null,
         persona: persona.trim(),
+        bedroom: furnishingOf(bedroom),
       })
       const failed = await upload(made.bot_id, picked)
       if (failed) window.alert(failed)
@@ -258,6 +262,7 @@ function Blank({ onDone }: { onDone: (botId: string) => void }) {
           onChange={(e) => setPersona(e.target.value)}
         />
       </div>
+      <BedroomField value={bedroom} onChange={setBedroom} />
       <Button disabled={!name.trim() || state === 'busy'} onClick={() => void make()}>
         <Plus className="size-4" />
         创建
@@ -277,6 +282,7 @@ function Import({ targets, onDone }: { targets: DeskTarget[]; onDone: (botId: st
   const [draft, setDraft] = useState<Draft | null>(null)
   const [had, setHad] = useState(0) // points she has already, left out
   const [picked, setPicked] = useState<Picked | null>(null)
+  const [bedroom, setBedroom] = useState('')
   const upload = useUploadAvatar()
   const [state, setState] = useState<'idle' | 'reading' | 'saving' | string>('idle')
   const ids = { files: useId(), hint: useId(), model: useId(), target: useId() }
@@ -332,6 +338,7 @@ function Import({ targets, onDone }: { targets: DeskTarget[]; onDone: (botId: st
         points,
         records,
         todos,
+        bedroom: target ? null : furnishingOf(bedroom),
       })
       const failed = [await upload(made.bot_id, picked), ...(made.problems ?? [])].filter(Boolean)
       if (failed.length) window.alert(failed.join('\n'))
@@ -395,6 +402,7 @@ function Import({ targets, onDone }: { targets: DeskTarget[]; onDone: (botId: st
           <section className="space-y-3">
             <h3 className="font-medium">她是谁</h3>
             <AvatarField value={picked} onChange={setPicked} />
+            {!target && <BedroomField value={bedroom} onChange={setBedroom} />}
             <div className="grid gap-3 sm:grid-cols-3">
               <Field label="名字" value={draft.name} max={20} onChange={(name) => edit({ name })} disabled={!!target} />
               <Field

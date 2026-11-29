@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { Archive, LoaderCircle, RotateCw, Sofa, Undo2, UsersRound } from 'lucide-react'
+import { Archive, CopyPlus, LoaderCircle, RotateCw, Sofa, Undo2, UsersRound } from 'lucide-react'
 
 import { BotGlyph } from '@/components/BotGlyph'
 import { petSprite } from '@/components/chat/PetSprite'
@@ -16,6 +16,7 @@ import {
   type Furnished,
   type Kind,
   type Piece,
+  type Way,
 } from '@/lib/dorm'
 import {
   FLOORS,
@@ -29,7 +30,8 @@ import {
   type WallKind,
 } from '@/lib/dorm-look'
 import { floorSwatch, paperSwatch } from '@/lib/dorm-paint'
-import { DormScene, thumbnails, type Guest } from '@/lib/dorm-scene'
+import { isAs, presetsFor, type Preset } from '@/lib/dorm-presets'
+import { DormScene, roomPictures, thumbnails, type Guest } from '@/lib/dorm-scene'
 import type { Daylight } from '@/lib/home-stage'
 import type { LifePerson } from '@/lib/life'
 import { useLive } from '@/lib/live'
@@ -47,7 +49,8 @@ const HANG_GROUPS = [...new Set(Object.values(HANGINGS).map((h) => h.group))]
 const HANG_KINDS = Object.keys(HANGINGS) as HangKind[]
 const PAPERS = Object.keys(WALLPAPERS) as WallKind[]
 const FLOOR_KINDS = Object.keys(FLOORS) as FloorKind[]
-const TABS = ['家具', '墙纸', '地板', '挂饰'] as const
+const TABS = ['预设', '家具', '墙纸', '地板', '挂饰', '房间里的'] as const
+const WAYS: Record<string, Way> = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' }
 
 /** Small pictures of everything there is to choose, made once. */
 function makePictures() {
@@ -97,33 +100,43 @@ function guestOf(person: LifePerson, room: string, sprite: PetSprite | null): Gu
   }
 }
 
+/** Something to choose. `large`: a swatch filling its box; `room`: a picture of a whole room. */
 function Choice({
   label,
   picture,
   large = false,
-  chosen = false,
+  room = false,
+  chosen,
   onClick,
 }: {
   label: string
   picture?: string
   large?: boolean
+  room?: boolean
+  /** Given: it is chosen or not (what is chosen shows). */
   chosen?: boolean
   onClick: () => void
 }) {
+  const box = room ? 'h-18 w-27' : 'size-12'
   return (
     <button
       type="button"
       onClick={onClick}
-      aria-pressed={large ? chosen : undefined}
+      aria-pressed={chosen}
       className={cn(
-        'flex w-18 shrink-0 flex-col items-center gap-0.5 rounded-xl border px-1 pt-1 pb-1.5 text-[11px] hover:border-primary/40 hover:text-primary active:scale-95',
+        'flex shrink-0 flex-col items-center gap-0.5 rounded-xl border px-1 pt-1 pb-1.5 text-[11px] hover:border-primary/40 hover:text-primary active:scale-95',
+        room ? 'w-29' : 'w-18',
         chosen && 'border-primary bg-primary/10 text-primary',
       )}
     >
       {picture ? (
-        <img src={picture} alt="" className={large ? 'h-12 w-full rounded-lg object-cover' : 'size-12 object-contain'} />
+        <img
+          src={picture}
+          alt=""
+          className={large ? 'h-12 w-full rounded-lg object-cover' : room ? `${box} rounded-lg object-cover` : `${box} object-contain`}
+        />
       ) : (
-        <span className="size-12" />
+        <span className={cn(box, room && 'animate-pulse rounded-lg bg-muted')} />
       )}
       {label}
     </button>
@@ -166,10 +179,12 @@ export default function Dorm3D({
   const [draft, setDraft] = useState<Furnished | null>(null)
   const [before, setBefore] = useState<Furnished[]>([])
   const [thing, setThing] = useState<Piece | Hung | null>(null)
-  const [tab, setTab] = useState<(typeof TABS)[number]>('家具')
+  const [tab, setTab] = useState<(typeof TABS)[number]>('预设')
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const [pictures, setPictures] = useState<ReturnType<typeof makePictures> | null>(null)
+  // Pictures of the presets, by room and preset; made when they are first looked at.
+  const [shots, setShots] = useState<Record<string, Record<string, string>>>({})
   const editing = draft !== null
 
   const rooms = useMemo(
@@ -189,9 +204,9 @@ export default function Dorm3D({
   const inside = residents.filter((p) => roomOf(p) === room)
   const shown = called ? residents : inside
   const key = shown.map((p) => `${p.bot_id} ${roomOf(p)} ${p.now?.pose} ${p.now?.doing}`).join('|')
-  const latest = useRef({ shown, sprites, room, draft })
+  const latest = useRef({ shown, sprites, room, draft, thing })
   useEffect(() => {
-    latest.current = { shown, sprites, room, draft }
+    latest.current = { shown, sprites, room, draft, thing }
   })
 
   useEffect(() => {
@@ -234,6 +249,18 @@ export default function Dorm3D({
   }, [])
 
   useEffect(() => scene.current?.enter(plan), [plan])
+
+  const presets = useMemo(() => presetsFor(room), [room])
+  const shot = editing && tab === '预设' && !shots[room] ? room : ''
+  useEffect(() => {
+    if (!shot) return
+    // After the panel is shown: they take a moment.
+    const timer = window.setTimeout(() => {
+      const made = roomPictures(presets.map((preset) => planOf(shot, preset)))
+      setShots((all) => ({ ...all, [shot]: Object.fromEntries(presets.map((preset, n) => [preset.id, made[n]])) }))
+    }, 30)
+    return () => window.clearTimeout(timer)
+  }, [shot, presets])
   useEffect(() => scene.current?.setLight(light), [light])
   useEffect(() => scene.current?.setEditing(editing), [editing])
 
@@ -275,6 +302,7 @@ export default function Dorm3D({
       if (e.ctrlKey || e.metaKey || e.altKey) return
       if (e.key === 'r' || e.key === 'R') scene.current?.rotate()
       else if (e.key === 'Delete' || e.key === 'Backspace') scene.current?.stow()
+      else if (WAYS[e.key] && latest.current.thing) scene.current?.nudge(WAYS[e.key])
       else return
       e.preventDefault()
     }
@@ -306,6 +334,20 @@ export default function Dorm3D({
     if (draft) setBefore([...before, draft])
     scene.current?.setFurnished({ pieces, look })
     setDraft({ pieces, look })
+  }
+  const apply = (preset: Preset) => {
+    const { pieces, look } = preset
+    if (draft) setBefore([...before, draft])
+    scene.current?.setFurnished({ pieces, look })
+    setDraft({ pieces, look })
+    setMessage('')
+  }
+  const copy = () => {
+    if (!thing || !draft) return
+    const hung = 'wall' in thing
+    if (hung ? draft.look.hung.length >= MAX_HUNG : draft.pieces.length >= MAX_PIECES) {
+      setMessage(hung ? '墙上挂的够多了' : '这间房的家具够多了')
+    } else if (!scene.current?.copy()) setMessage(`放不下再一个「${labelOf(thing)}」了`)
   }
   const save = async () => {
     if (!draft) return
@@ -401,11 +443,15 @@ export default function Dorm3D({
         {editing && (
           <div className="absolute inset-x-3 top-3 flex flex-wrap items-center gap-2 text-xs">
             <span className="rounded-full bg-card/85 px-3 py-1 font-medium">
-              {thing ? labelOf(thing) : '拖动家具和挂饰挪位置，点下面的加进来'}
+              {thing ? `${labelOf(thing)}：方向键挪一格` : '拖动家具和挂饰挪位置，点下面的加进来'}
             </span>
             <button type="button" className={tool} disabled={!thing || 'wall' in thing} onClick={() => scene.current?.rotate()}>
               <RotateCw className="size-3.5" />
               旋转（R）
+            </button>
+            <button type="button" className={tool} disabled={!thing} onClick={copy}>
+              <CopyPlus className="size-3.5" />
+              再来一个
             </button>
             <button type="button" className={tool} disabled={!thing} onClick={() => scene.current?.stow()}>
               <Archive className="size-3.5" />
@@ -483,6 +529,48 @@ export default function Dorm3D({
             ))}
           </div>
           <div className="flex gap-4 overflow-x-auto pb-1">
+            {tab === '预设' && (
+              <Shelf name="点一下整间换成这一套，不满意可以撤销">
+                {presets.map((preset) => (
+                  <Choice
+                    key={preset.id}
+                    room
+                    label={preset.name}
+                    picture={shots[room]?.[preset.id]}
+                    chosen={isAs(draft, preset)}
+                    onClick={() => !isAs(draft, preset) && apply(preset)}
+                  />
+                ))}
+              </Shelf>
+            )}
+            {tab === '房间里的' && (
+              <>
+                <Shelf name={draft.pieces.length ? `家具 ${draft.pieces.length} 件，点一下选中` : '还没有家具'}>
+                  {draft.pieces.map((piece, n) => (
+                    <Choice
+                      key={`${piece.kind}${n}`}
+                      label={furnitureOf(piece.kind).label}
+                      picture={pictures?.pieces[piece.kind]}
+                      chosen={thing === piece}
+                      onClick={() => scene.current?.select(thing === piece ? null : piece)}
+                    />
+                  ))}
+                </Shelf>
+                {draft.look.hung.length > 0 && (
+                  <Shelf name={`墙上 ${draft.look.hung.length} 件`}>
+                    {draft.look.hung.map((hung, n) => (
+                      <Choice
+                        key={`${hung.kind}${n}`}
+                        label={hangingOf(hung.kind).label}
+                        picture={pictures?.hung[hung.kind]}
+                        chosen={thing === hung}
+                        onClick={() => scene.current?.select(thing === hung ? null : hung)}
+                      />
+                    ))}
+                  </Shelf>
+                )}
+              </>
+            )}
             {tab === '家具' &&
               GROUPS.map((group) => (
                 <Shelf key={group} name={group}>

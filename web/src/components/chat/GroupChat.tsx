@@ -784,6 +784,15 @@ export function GroupSettings({
         </div>
         <div className="space-y-3">
           <label className="flex items-start gap-3">
+            <Switch checked={Boolean(group.muted)} onCheckedChange={(on) => void patch({ muted: on })} />
+            <span>
+              <span className="text-sm font-medium">消息免打扰</span>
+              <span className="block text-xs text-muted-foreground">
+                群里的话照常收，只是不弹通知、托盘不闪，列表上的数字变成灰色的，想看时再点进来。
+              </span>
+            </span>
+          </label>
+          <label className="flex items-start gap-3">
             <Switch checked={Boolean(group.remember)} onCheckedChange={(on) => void patch({ remember: on })} />
             <span>
               <span className="text-sm font-medium">记住群里聊过的事</span>

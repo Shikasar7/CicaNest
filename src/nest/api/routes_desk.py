@@ -25,12 +25,16 @@ from nest.core.desk import (
     MAX_CHARS,
     ORDER,
     asked_before,
+    bot_key,
     chat_of,
     chats_of,
     chosen_chats,
     from_app,
+    group_key,
+    muted,
     open_chat,
     order,
+    set_muted,
     sort_bots,
 )
 from nest.core.desk_media import FILE_EXT, MAX_PICTURE, MAX_PICTURES, content_type
@@ -70,6 +74,12 @@ class Choice(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     channel_id: int
+
+
+class Mute(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    muted: bool
 
 
 class Opening(BaseModel):
@@ -136,10 +146,38 @@ async def desk(request: Request) -> list[dict[str, Any]]:
     bots = sort_bots(list(request.app.state.brain.bots.values()), await order(db))
     views = [_view(bot, chosen.get(bot.id)) for bot in bots]
     drafts = await request.app.state.keepsakes.store.drafts()
+    quiet = await muted(db)
     for view in views:
+        view["muted"] = bot_key(view["bot_id"]) in quiet  # 免打扰
         view["last"] = await _last(request, view["channel_id"])
         view["drafts"] = drafts.get(view["bot_id"], 0)  # 回忆草稿 waiting for the user
     return views
+
+
+@router.get("/muted")
+async def muted_chats(request: Request) -> dict[str, Any]:
+    """The channels on 免打扰, for the desktop app's tray (it counts unread words by channel): every
+    private chat of a muted companion, and every member's channel of a muted desk group."""
+    state = request.app.state
+    quiet = await muted(state.db)
+    channels = {
+        c.channel_id for bot in state.brain.bots.values() if bot_key(bot.id) in quiet for c in chats_of(bot)
+    }
+    for group in await state.groups.groups():
+        if group_key(group["id"]) in quiet:
+            channels |= {m["channel_id"] for m in group["members"]}
+    return {"keys": sorted(quiet), "channel_ids": sorted(channels)}
+
+
+@router.put("/{bot_id}/muted")
+async def mute(request: Request, bot_id: str, body: Mute) -> dict[str, Any]:
+    """免打扰 for her chat: what she says still comes, without a badge count, notification or tray blink."""
+    state = request.app.state
+    _bot(request, bot_id)
+    async with state.config_lock:
+        await set_muted(state.db, bot_key(bot_id), body.muted)
+    state.broadcaster.publish("bots", {"bot_id": bot_id})
+    return {"ok": True, "muted": body.muted}
 
 
 @router.post("/{bot_id}/chatter")

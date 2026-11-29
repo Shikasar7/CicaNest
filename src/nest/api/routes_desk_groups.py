@@ -12,7 +12,17 @@ from pydantic import BaseModel, ConfigDict, Field
 from nest.api.auth import require_token
 from nest.api.routes_desk import _body
 from nest.api.text import has_bad_chars
-from nest.core.desk import DEFAULT_NAME, DESK_PEER, MAX_CHARS, chat_of, chosen_chats, from_app
+from nest.core.desk import (
+    DEFAULT_NAME,
+    DESK_PEER,
+    MAX_CHARS,
+    chat_of,
+    chosen_chats,
+    from_app,
+    group_key,
+    muted,
+    set_muted,
+)
 from nest.core.desk_files import MAX_FILES, file_segment
 from nest.core.desk_media import MAX_PICTURE, MAX_PICTURES
 from nest.core.groups import NAME_MAX, GroupError, group_ref
@@ -38,6 +48,7 @@ class GroupPatch(BaseModel):
     bot_ids: Annotated[list[str], Field(max_length=20)] | None = None
     remember: bool | None = None  # 长期记忆
     slang: bool | None = None  # 学黑话、用黑话
+    muted: bool | None = None  # 免打扰: received, never reminded of
     activity: dict[str, str] | None = (
         None  # bot id -> "active" (话多) | "occasional" (普通) | "mentions" (安静)
     )
@@ -64,6 +75,7 @@ def _refused(exc: GroupError) -> HTTPException:
 
 
 async def _with_last(request: Request, group: dict[str, Any]) -> dict[str, Any]:
+    group["muted"] = group_key(group["id"]) in await muted(request.app.state.db)
     view = group["view"]
     rows = await request.app.state.store.recent(view, limit=30) if view is not None else []
     last = next((r for r in reversed(rows) if not r["recalled_at"]), None)
@@ -107,6 +119,11 @@ async def update(request: Request, group_id: int, body: GroupPatch) -> dict[str,
         )
     except GroupError as exc:
         raise _refused(exc) from None
+    if body.muted is not None:
+        state = request.app.state
+        async with state.config_lock:
+            await set_muted(state.db, group_key(group_id), body.muted)
+        state.broadcaster.publish("bots", {"group_id": group_id})
     return await _with_last(request, group)
 
 

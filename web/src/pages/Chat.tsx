@@ -2,6 +2,8 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import {
   AlarmClock,
   ArrowDown,
+  Bell,
+  BellOff,
   BookHeart,
   ChevronLeft,
   Ellipsis,
@@ -44,6 +46,7 @@ import { Search } from '@/components/chat/Search'
 import { StickerPacks } from '@/components/chat/StickerPacks'
 import { StickerPicker } from '@/components/chat/StickerPicker'
 import { TakeBack } from '@/components/chat/TakeBack'
+import { UnreadBadge, useUnreadCounting } from '@/components/chat/Unread'
 import { STATUS_LABEL, Tasks, useTasks } from '@/components/chat/Tasks'
 import { getJson, sendBlob, sendJson, type BotMode, type Message } from '@/lib/api'
 import { rowsOf, shortTime, timeLine } from '@/lib/chat-time'
@@ -73,6 +76,7 @@ import { useNarrow } from '@/lib/narrow'
 import { platformName } from '@/lib/platforms'
 import { STAGED_MAX, forget, lineOf, stage, upload, type Staged } from '@/lib/staged-pictures'
 import { stickerImage, stickerOf } from '@/lib/sticker-packs'
+import { DOT, HOME, botKey, groupKey, unreadOf, useUnread } from '@/lib/unread'
 import { cn } from '@/lib/utils'
 
 /** 桌面聊天: each bot's private chat with you, seen from here. What you type here she answers here; what was
@@ -94,6 +98,8 @@ type DeskBot = {
   chats: DeskChat[]
   last: Last | null
   drafts?: number // 回忆草稿 waiting for you to read them
+  /** 免打扰: what she says still comes, without a badge count, a notification or the tray blinking. */
+  muted?: boolean
 }
 
 const WAIT_MS = 90_000 // a searched answer may take this long; after it the "typing" line gives up
@@ -129,8 +135,10 @@ function statusOf(bot: DeskBot, last: Last | null): string {
   return last.from_self ? said : `我：${said}`
 }
 
-function BotList({ bots, lasts, selected, onSelect, onReorder, wide = false }: {
+function BotList({ bots, lasts, unread, selected, onSelect, onReorder, wide = false }: {
   bots: DeskBot[]
+  /** Her badge: how many words of hers came unread (DOT: some, how many not known). */
+  unread: (bot: DeskBot) => number
   /** A phone's list, the whole width: names and last lines shown. */
   wide?: boolean
   /** Newer than what the list was fetched with: channel id -> its newest message. */
@@ -177,16 +185,20 @@ function BotList({ bots, lasts, selected, onSelect, onReorder, wide = false }: {
                 current ? 'bg-card shadow-sm ring-1 ring-border' : 'hover:bg-card/60',
               )}
             >
-              <BotGlyph
-                name={bot.name}
-                id={bot.bot_id}
-                size="list"
-                online={online(bot)}
-                className={cn('ring-2', current ? 'ring-primary/60' : 'ring-transparent')}
-              />
+              <span className="relative shrink-0">
+                <BotGlyph
+                  name={bot.name}
+                  id={bot.bot_id}
+                  size="list"
+                  online={online(bot)}
+                  className={cn('ring-2', current ? 'ring-primary/60' : 'ring-transparent')}
+                />
+                <UnreadBadge count={unread(bot)} muted={bot.muted} />
+              </span>
               <span className={cn('min-w-0 flex-1', wide ? 'block' : 'hidden md:block')}>
                 <span className="flex items-baseline gap-2">
                   <span className="truncate text-[15px] font-semibold">{bot.name}</span>
+                  {bot.muted && <BellOff aria-label="免打扰" className="size-3 shrink-0 text-muted-foreground/70" />}
                   {online(bot) && last && (
                     <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">{shortTime(last.sent_at)}</span>
                   )}
@@ -620,6 +632,14 @@ function Conversation({ bot, channel, activity, room, onKeepsakes, onReminders, 
     [bot.bot_id],
   )
   const [note, setNote] = useState('')
+  // 免打扰 (the list shows it when nest says it changed).
+  const mute = async (on: boolean) => {
+    try {
+      await sendJson('PUT', `/api/desk/${encodeURIComponent(bot.bot_id)}/muted`, { muted: on })
+    } catch (e) {
+      setError(`免打扰没设上：${(e as Error).message}`)
+    }
+  }
   // Why she did not answer, in nest's own words: shown only when you ask (「为什么？」).
   const [why, setWhy] = useState('')
   const [showWhy, setShowWhy] = useState(false)
@@ -1072,6 +1092,11 @@ function Conversation({ bot, channel, activity, room, onKeepsakes, onReminders, 
               icon: autoRead ? Volume2 : VolumeX,
               onClick: () => setAutoRead(!autoRead),
             },
+            {
+              label: bot.muted ? '消息免打扰：开' : '消息免打扰：关',
+              icon: bot.muted ? BellOff : Bell,
+              onClick: () => void mute(!bot.muted),
+            },
           ]}
         />
       </div>
@@ -1386,6 +1411,7 @@ type Pane =
 function GroupList({
   groups,
   lasts,
+  unread,
   selected,
   onSelect,
   wide = false,
@@ -1393,6 +1419,7 @@ function GroupList({
   wide?: boolean
   groups: DeskGroup[]
   lasts: ReadonlyMap<number, Last>
+  unread: (group: DeskGroup) => number
   selected: number | null
   onSelect: (id: number) => void
 }) {
@@ -1421,10 +1448,14 @@ function GroupList({
                   current ? 'bg-card shadow-sm ring-1 ring-border' : 'hover:bg-card/60',
                 )}
               >
-                <GroupGlyph group={group} />
+                <span className="relative grid shrink-0">
+                  <GroupGlyph group={group} />
+                  <UnreadBadge count={unread(group)} muted={group.muted} />
+                </span>
                 <span className={cn('min-w-0 flex-1', wide ? 'block' : 'hidden md:block')}>
                   <span className="flex items-baseline gap-2">
                     <span className="truncate text-[15px] font-semibold">{group.name}</span>
+                    {group.muted && <BellOff aria-label="免打扰" className="size-3 shrink-0 self-center text-muted-foreground/70" />}
                     {shown.last && (
                       <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">
                         {shortTime(shown.last.sent_at)}
@@ -1456,7 +1487,7 @@ function useNotifications(bots: DeskBot[] | null, onOpen: (botId: string) => voi
       // Her own lines (主动搭话, ids "app:c:") show on the pet, not as a notification.
       if (item.kind !== 'message' || !item.message.from_self || item.message.external_id.startsWith('app:c:')) return
       const bot = byChannel.current.get(item.message.channel_id)
-      if (!bot || (document.visibilityState === 'visible' && document.hasFocus())) return
+      if (!bot || bot.muted || (document.visibilityState === 'visible' && document.hasFocus())) return
       void desktop?.notify?.({ title: bot.name, body: item.message.text || '（发来一条消息）', botId: bot.bot_id })
     })
   }, [subscribe])
@@ -1542,6 +1573,29 @@ export function Chat({ standalone = false }: { standalone?: boolean }) {
       }),
     [subscribe, reload],
   )
+
+  // 未读, like QQ: a coral badge on the avatar of whoever said something while you were not looking there, and on
+  // 「小窝」 when something happened in it (lib/unread, components/chat/Unread).
+  const unread = useUnread()
+  const lastOf = (b: DeskBot) => (b.channel_id !== null && lasts.get(b.channel_id)) || b.last
+  const latests = new Map<string, number>()
+  for (const b of bots ?? []) {
+    const last = lastOf(b)
+    if (last?.from_self) latests.set(botKey(b.bot_id), last.sent_at)
+  }
+  const newestMoment = life?.on ? Math.max(0, ...life.moments.map((m) => m.at)) : 0
+  if (newestMoment) latests.set(HOME, newestMoment)
+  const looking = phoneList
+    ? null
+    : (pane === 'chat' || pane === 'game') && bot
+      ? botKey(bot.bot_id)
+      : pane === 'group' && group
+        ? groupKey(group.id)
+        : pane === 'home'
+          ? HOME
+          : null
+  useUnreadCounting({ bots: bots ?? null, groups: groups ?? null, life: life ?? null, looking, latests })
+  const homeUnread = life?.on ? unreadOf(unread, HOME) : 0
 
   const reorder = async (ids: string[]) => {
     setOrder({ ids, from: bots })
@@ -1690,6 +1744,7 @@ export function Chat({ standalone = false }: { standalone?: boolean }) {
           <BotList
             bots={listed ?? []}
             lasts={lasts}
+            unread={(b) => unreadOf(unread, botKey(b.bot_id), latests.get(botKey(b.bot_id)))}
             selected={['chat', 'keepsakes', 'reminders', 'tasks', 'files', 'game'].includes(pane) ? (bot?.bot_id ?? null) : null}
             onSelect={showBot}
             onReorder={(ids) => void reorder(ids)}
@@ -1698,6 +1753,7 @@ export function Chat({ standalone = false }: { standalone?: boolean }) {
           <GroupList
             groups={groups ?? []}
             lasts={lasts}
+            unread={(g) => unreadOf(unread, groupKey(g.id))}
             selected={pane.startsWith('group') ? groupId : null}
             onSelect={(id) => {
               setGroupId(id)
@@ -1724,8 +1780,14 @@ export function Chat({ standalone = false }: { standalone?: boolean }) {
             title="小窝：她们的日子"
             className={cn(footer, 'w-full', pane === 'home' && 'bg-card text-foreground')}
           >
-            <House className="size-4 shrink-0" />
+            <span className="relative shrink-0">
+              <House className="size-4" />
+              <UnreadBadge count={homeUnread ? DOT : 0} className="-top-1 -right-1 size-2.5" />
+            </span>
             <span className={phoneList ? 'inline' : 'hidden md:inline'}>小窝</span>
+            {!!homeUnread && (
+              <span className={cn('ml-auto text-[11px] text-[#d94a3f] dark:text-[#f58b7f]', phoneList ? 'inline' : 'hidden md:inline')}>有新动静</span>
+            )}
           </button>
           <button
             type="button"

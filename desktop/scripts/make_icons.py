@@ -5,7 +5,9 @@ Usage: python make_icons.py            (writes desktop/assets/icons/)
 Needs Pillow. Each size is composed at 8x and scaled down, so the badge stays round at 16 px.
 
 Tray states: ok (the icon), starting (an amber ring, bottom right), attention (an amber dot), down (the icon
-greyed, a red dot). Around the badge a transparent ring is cut, so it reads on any taskbar colour.
+greyed, a red dot), message (a coral dot: a companion said something you have not read; the tray blinks
+between it and the state's own icon). Around the badge a transparent ring is cut, so it reads on any
+taskbar colour.
 """
 
 from __future__ import annotations
@@ -21,6 +23,7 @@ SS = 8  # supersampling factor
 
 AMBER = (232, 163, 58, 255)  # #E8A33A
 RED = (229, 72, 77, 255)  # #E5484D
+CORAL = (239, 95, 85, 255)  # #EF5F55, the chat window's unread badge
 
 APP_SIZES = [16, 20, 24, 32, 40, 48, 64, 128, 256]
 PNG_SIZES = [16, 24, 32, 48, 64, 128, 256, 512]
@@ -76,6 +79,7 @@ def main() -> None:
         "starting": {"badge": ("ring", AMBER)},
         "attention": {"badge": ("dot", AMBER)},
         "down": {"grey": True, "badge": ("dot", RED)},
+        "message": {"badge": ("dot", CORAL)},
     }
     for name, kwargs in states.items():
         save_ico(OUT / f"tray-{name}.ico", TRAY_SIZES, **kwargs)

@@ -22,10 +22,12 @@ from pydantic import BaseModel, ConfigDict, Field
 from nest.adapters.registry import DESK
 from nest.api.auth import require_token
 from nest.api.routes_bots import _aliases, _name
+from nest.api.routes_life import Furnishing
 from nest.api.text import has_bad_chars
 from nest.core import companion_import as importing
 from nest.core.desk import chat_of, chosen_chats, open_chat
 from nest.core.keepsakes import BODY_MAX, RECORDS_MAX, TITLE_MAX
+from nest.core.life import BEDROOM_OF
 from nest.core.memory import CONTENT_MAX, place_key
 from nest.core.routines import parse_when
 from nest.llm.base import ProviderError
@@ -98,6 +100,7 @@ class Companion(BaseModel):
     points: Annotated[list[Point], Field(max_length=importing.POINTS_MAX)] = []
     records: Annotated[list[Record], Field(max_length=RECORDS_MAX)] = []
     todos: Annotated[list[Todo], Field(max_length=importing.TODOS_MAX)] = []  # what the user ticked
+    bedroom: Furnishing | None = None  # a new one's own room in the 小窝, furnished; None: as it comes
 
 
 class RecordEdit(BaseModel):
@@ -284,6 +287,8 @@ async def make_companion(state: Any, body: Companion) -> dict[str, Any]:
                 await state.keepsakes.store.add(bot.id, title, text, source=source)
         state.keepsakes.changed(bot.id)
     problems = await _take_up(state, bot, channel, todos)
+    if body.bot_id is None and body.bedroom is not None and body.bedroom.pieces is not None:
+        await state.life.furnish(BEDROOM_OF + bot.id, body.bedroom.model_dump())
     log.info(
         "伙伴 %s：人设 %s，要点 %d 条，回忆 %d 份",
         bot.name,

@@ -7,6 +7,7 @@
 //   shot splash|main <name>                the window itself via Windows capture (caption buttons; not the Mica backdrop)
 //   burst splash|main <name> <n> <ms>      n page captures, ms apart (motion)
 //   tray <label prefix>                    press a tray menu item
+//   unread <n>                             n words of hers arrive unread (0: read them), as nest's events would
 //   confirm yes|no                         pre-answer the next confirmation dialog
 //   cancel-dialog                          dismiss an open confirmation dialog
 //   click-splash <action id>               press a splash button
@@ -118,6 +119,13 @@ function install({ config, get, confirmQueue, cancelDialog, startLaunch, quitApp
       }
       case 'tray':
         return log.info(`debug: tray "${arg}" -> ${tray.clickItem(arg)}`)
+      case 'unread': {
+        const unread = get().unread
+        const n = Number(rest[0] || 1)
+        if (n === 0) unread?.clear()
+        for (let i = 0; i < n; i += 1) unread?.heard({ from_self: true, external_id: `app:debug-${Date.now()}-${i}` })
+        return log.info(`debug: unread -> ${unread?.count}`)
+      }
       case 'confirm':
         confirmQueue.push(rest[0] === 'yes')
         return
