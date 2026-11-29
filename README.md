@@ -53,8 +53,8 @@
 
 <table>
 <tr>
-<td width="63%"><img src="docs/images/game-draw.webp" alt="你画我猜：画了一只猫，三花第二次就猜中了"></td>
 <td width="37%"><img src="docs/images/game-gomoku.webp" alt="和三花下五子棋，她在棋盘上方说话"></td>
+<td width="63%"><img src="docs/images/game-draw.webp" alt="你画我猜：画了一只猫，三花第二次就猜中了"></td>
 </tr>
 </table>
 
