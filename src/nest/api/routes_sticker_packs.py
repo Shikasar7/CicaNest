@@ -69,6 +69,12 @@ class DeskSwitch(BaseModel):
     on: bool
 
 
+class ReactionLevel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    level: Literal["off", "some", "often"]
+
+
 def _bot(request: Request, bot_id: str) -> Any:
     bot = request.app.state.brain.bots.get(bot_id)
     if bot is None:
@@ -96,7 +102,7 @@ async def overview(request: Request) -> dict[str, Any]:
         "bots": bots,
         "styles": [{"id": key, "name": name} for key, (name, _) in STYLES.items()],
         "moods": [mood for mood, _ in MOODS],
-        "can_draw": state.providers.drawing() is not None,
+        "can_draw": state.stickers.painter.ready("sticker"),
     }
 
 
@@ -113,6 +119,7 @@ async def packs_of(request: Request, bot_id: str) -> dict[str, Any]:
         "group_own_only": await packs.group_own_only(bot_id),
         "own": own,
         "has_avatar": await packs.avatar_of(bot_id) is not None,
+        "reactions": await request.app.state.reactions.level(bot_id),
     }
 
 
@@ -187,6 +194,15 @@ async def desk_switch(request: Request, bot_id: str, body: DeskSwitch) -> dict[s
     _bot(request, bot_id)
     await request.app.state.sticker_packs.set_desk(bot_id, body.on)
     return {"desk_stickers": body.on}
+
+
+@router.put("/bots/{bot_id}/reactions")
+async def reactions_level(request: Request, bot_id: str, body: ReactionLevel) -> dict[str, Any]:
+    """「贴表情回应」: how often she puts an emoji on what you say in the desk chat (关 / 偶尔 / 常用)."""
+    _bot(request, bot_id)
+    await request.app.state.reactions.set_level(bot_id, body.level)
+    request.app.state.broadcaster.publish("stickers", {"change": "reactions", "bot_id": bot_id})
+    return {"reactions": body.level}
 
 
 @router.put("/bots/{bot_id}/own-only")

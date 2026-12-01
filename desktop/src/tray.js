@@ -191,6 +191,16 @@ class TrayController {
                         })),
                       ]
                     : []),
+                  // nest draws her one in 「形象 → 桌宠」 (the chat window opens there).
+                  ...(this.actions.drawPet
+                    ? [
+                        { type: 'separator' },
+                        {
+                          label: item.placeholder ? '给她画一个…' : '再画一套…',
+                          click: () => this.actions.drawPet(item.botId),
+                        },
+                      ]
+                    : []),
                 ],
               }))
             : [{ label: '还没有能放到桌面上的伙伴', enabled: false }]),

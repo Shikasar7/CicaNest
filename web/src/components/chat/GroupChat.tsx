@@ -3,8 +3,10 @@ import { ArrowDown, Check, ChevronLeft, Paperclip, SendHorizontal, Settings2, Sm
 
 import { BotGlyph } from '@/components/BotGlyph'
 import { SentFiles, SentPictures, Tray } from '@/components/chat/Attachments'
+import { ChatBackdrop } from '@/components/chat/Backdrop'
 import { MeGlyph } from '@/components/chat/MyAvatar'
 import { Picture } from '@/components/chat/Picture'
+import { ReactButton, ReactionChips, ReactionPicker } from '@/components/chat/Reactions'
 import { TakeBack } from '@/components/chat/TakeBack'
 import { StickerPicker } from '@/components/chat/StickerPicker'
 import { Switch } from '@/components/ui/switch'
@@ -17,6 +19,7 @@ import { useSubscribe } from '@/lib/live'
 import { STAGED_MAX, forget, lineOf, stage, upload, type Staged } from '@/lib/staged-pictures'
 import { stickerImage, stickerOf } from '@/lib/sticker-packs'
 import type { Companion, DeskGroup, GroupMember } from '@/lib/groups'
+import { useLongPress, YOU } from '@/lib/reactions'
 import { cn } from '@/lib/utils'
 
 /** 桌面群: you and several companions in one chat. nest copies every message to every member;
@@ -64,6 +67,7 @@ const GroupBubble = memo(function GroupBubble({
   fresh,
   last,
   takeBack,
+  react,
 }: {
   message: Message
   member: GroupMember | null
@@ -72,8 +76,16 @@ const GroupBubble = memo(function GroupBubble({
   /** Your newest one: 「撤回」 shows on a phone too. */
   last: boolean
   takeBack: (message: Message) => Promise<void>
+  /** 表情回应: put an emoji on a message (on) or take yours off. */
+  react: (message: Message, emoji: string, on: boolean) => Promise<void>
 }) {
   const mine = member === null
+  const [picking, setPicking] = useState(false)
+  // You put 表情回应 on what the companions said here.
+  const reactable = !mine && message.external_id.startsWith('app:') && !message.recalled_at
+  const toggle = reactable ? (emoji: string, on: boolean) => void react(message, emoji, on) : null
+  const press = useLongPress(reactable ? () => setPicking(true) : null)
+  const reactions = message.reactions ?? []
   const sticker = stickerOf(message.segments)
   const pictures = picturesOf(message.segments)
   const files = filesOf(message.segments)
@@ -93,7 +105,22 @@ const GroupBubble = memo(function GroupBubble({
       ) : (
         <span aria-hidden className="w-10 shrink-0" />
       )}
-      <div className={cn('flex max-w-[72%] min-w-0 flex-col', mine && 'items-end')}>
+      <div
+        {...press.handlers}
+        className={cn(
+          'relative flex max-w-[72%] min-w-0 flex-col transition-transform',
+          mine && 'items-end',
+          press.pressed && 'scale-[.98] motion-reduce:scale-100',
+        )}
+      >
+        {picking && toggle && (
+          <ReactionPicker
+            mine={reactions.filter((r) => r.ids.includes(YOU)).map((r) => r.emoji)}
+            right={mine}
+            onPick={toggle}
+            onClose={() => setPicking(false)}
+          />
+        )}
         {first && !mine && <span className="px-1 pb-0.5 text-xs text-muted-foreground">{member.name}</span>}
         {sticker ? (
           <Picture
@@ -135,10 +162,16 @@ const GroupBubble = memo(function GroupBubble({
             {words}
           </p>
         )}
+        <ReactionChips reactions={reactions} onToggle={toggle} right={mine} />
       </div>
       {mine && (
         <span className="-mr-1.5 shrink-0 self-end pb-1">
           <TakeBack always={last} onClick={() => takeBack(message)} />
+        </span>
+      )}
+      {reactable && (
+        <span className="-ml-1.5 flex shrink-0 items-center self-end pb-1">
+          <ReactButton always={false} onClick={() => setPicking((v) => !v)} />
         </span>
       )}
     </li>
@@ -205,6 +238,16 @@ export function GroupConversation({
   useEffect(
     () =>
       subscribe((item) => {
+        if (item.kind === 'reaction') {
+          if (item.channelId !== channel) return
+          setMessages((current) => {
+            if (!current) return current
+            const next = current.map((m) => (m.id === item.messageId ? { ...m, reactions: item.reactions } : m))
+            seen.set(channel, next)
+            return next
+          })
+          return
+        }
         if (item.kind !== 'message' && item.kind !== 'recall') return
         const message = item.message
         if (message.channel_id !== channel) return
@@ -214,7 +257,7 @@ export function GroupConversation({
         setMessages((current) => {
           if (!current) return current
           const next = current.some((m) => m.id === message.id)
-            ? current.map((m) => (m.id === message.id ? message : m))
+            ? current.map((m) => (m.id === message.id ? { ...message, reactions: m.reactions } : m))
             : [...current, message]
           seen.set(message.channel_id, next)
           return next
@@ -250,6 +293,17 @@ export function GroupConversation({
   const takeBack = useCallback(
     async (message: Message) => {
       await sendJson('DELETE', `/api/desk/groups/${group.id}/messages/${message.id}`)
+    },
+    [group.id],
+  )
+  const react = useCallback(
+    async (message: Message, emoji: string, on: boolean) => {
+      const at = `/api/desk/groups/${group.id}/messages/${message.id}/reactions`
+      try {
+        await (on ? sendJson('POST', at, { emoji }) : sendJson('DELETE', `${at}?emoji=${encodeURIComponent(emoji)}`))
+      } catch (e) {
+        setNote(`${on ? '表情没贴上' : '表情没撤掉'}：${(e as Error).message}`)
+      }
     },
     [group.id],
   )
@@ -404,6 +458,7 @@ export function GroupConversation({
         </button>
       </div>
       <div className="relative flex min-h-0 flex-1 flex-col">
+        <ChatBackdrop />
         <div
           ref={scroller}
           onScroll={() => {
@@ -412,12 +467,7 @@ export function GroupConversation({
             atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_BOTTOM
             if (atEnd.current && away) setAway(0)
           }}
-          className="min-h-0 flex-1 overflow-y-auto overscroll-contain pt-2 pb-4 [scrollbar-gutter:stable]"
-          style={{
-            backgroundImage:
-              'radial-gradient(color-mix(in oklch, var(--border) 80%, transparent) 1px, transparent 1.2px)',
-            backgroundSize: '22px 22px',
-          }}
+          className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain pt-2 pb-4 [scrollbar-gutter:stable]"
         >
           {messages?.length === 0 && (
             <div className="flex flex-col items-center gap-3 px-4 py-12 text-center text-sm text-muted-foreground">
@@ -442,6 +492,7 @@ export function GroupConversation({
                   fresh={arrived.has(row.message.id)}
                   last={row.message.id === lastMine}
                   takeBack={takeBack}
+                  react={react}
                 />
               ),
             )}

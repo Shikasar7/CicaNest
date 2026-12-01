@@ -318,7 +318,7 @@ class GameKeeper:
         if kind == "draw" and mode == "her":
             if self.drawing is None or self.media is None:
                 return None, f"{bot.name}现在画不了画"
-            if why := self.drawing.claim(bot):
+            if why := self.drawing.claim(bot, "game"):
                 return None, why.removeprefix("没画：")
             state = {"mode": "her", "word": sketch.pick(level, self.chance), "guesses": [], "painting": True}
             game_id = await self.store.add(

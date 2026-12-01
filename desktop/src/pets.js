@@ -291,6 +291,8 @@ function petMenu({ name, docked, onTop, skins, accessories, screens = [], do: ac
           },
         ]
       : []),
+    // 「形象 → 桌宠」 in the chat window: nest draws her another one (or a first one, over the little figure).
+    ...(act.drawPet ? [{ label: skins.length ? '再画一套…' : '给她画一个…', click: () => act.drawPet() }] : []),
     ...(screens.length
       ? [{ label: '搬到另一块屏', submenu: screens.map((s) => ({ label: s.label, click: () => act.moveTo(s.key) })) }]
       : []),
@@ -821,6 +823,7 @@ class Pets {
         moveTo: (key) => this.moveTo(botId, key),
         putAway: () => this.setOn(botId, false),
         hideAll: () => this.setHidden(true),
+        drawPet: () => this.openChat(`@pet-art:${botId}`),
       },
     })).popup({ window: win })
   }

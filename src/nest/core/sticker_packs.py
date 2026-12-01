@@ -397,8 +397,8 @@ class PackKeeper:
             chosen = [s for s in pack["slots"] if s["id"] in wanted and s["state"] not in busy]
         if not chosen:
             raise PackError("没有要画的了")
-        if self.stickers.providers.drawing() is None:
-            raise PackError("没有能画图的模型：先在「模型」页加一个 Codex（ChatGPT 订阅）模型")
+        if not self.stickers.painter.ready("sticker"):
+            raise PackError(f"没有能画图的画法：{self.stickers.painter.why_not('sticker')}")
         if await self.avatar_of(pack["bot_id"]) is None:
             raise PackError("她还没有头像：先在 Bot 页给她设一张，nest 照着头像画")
         ids = [s["id"] for s in chosen]
@@ -552,7 +552,7 @@ class PackKeeper:
         except PackError:  # deleted while it was drawn: the picture goes too
             await self.stickers.remove([row["id"]])
             return
-        await self._place(slot, pack, row["id"])
+        await self._place(slot, pack, row["id"], row.get("note", ""))
 
     async def _set(self, slot_id: int, state: str, error: str = "") -> None:
         async with self.db.transaction() as conn:
@@ -560,14 +560,17 @@ class PackKeeper:
                 "UPDATE sticker_slots SET state = ?, error = ? WHERE id = ?", (state, error, slot_id)
             )
 
-    async def _place(self, slot: dict[str, Any], pack: dict[str, Any], sticker_id: int) -> None:
-        """Put the picture in the slot, label it with the mood, and drop the one it replaces."""
+    async def _place(
+        self, slot: dict[str, Any], pack: dict[str, Any], sticker_id: int, note: str = ""
+    ) -> None:
+        """Put the picture in the slot, label it with the mood, and drop the one it replaces. `note`: what the
+        画法 did not do as asked (kept in the slot's error, which a drawn slot shows quietly)."""
         await self._label(sticker_id, pack["bot_id"], slot["mood"])
         async with self._lock:
             async with self.db.transaction() as conn:
                 await conn.execute(
-                    "UPDATE sticker_slots SET sticker_id = ?, state = 'done', error = '' WHERE id = ?",
-                    (sticker_id, slot["id"]),
+                    "UPDATE sticker_slots SET sticker_id = ?, state = 'done', error = ? WHERE id = ?",
+                    (sticker_id, note[:300], slot["id"]),
                 )
             old = slot["sticker_id"]
             if old is not None and old != sticker_id:

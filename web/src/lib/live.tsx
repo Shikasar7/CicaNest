@@ -14,6 +14,7 @@ import {
   type Persona,
   type PlatformView,
   type ProviderView,
+  type Reaction,
   type Tone,
   type WatchEvent,
   type WatchRun,
@@ -27,6 +28,8 @@ export type LiveState = 'connecting' | 'open' | 'login' | 'down'
 
 export type LiveItem =
   | { kind: 'message' | 'recall'; message: Message }
+  /** 表情回应: what a message has on it now. */
+  | { kind: 'reaction'; channelId: number; messageId: number; reactions: Reaction[] }
   | { kind: 'decision'; decision: Decision }
   /** 逐字流式: what a companion's answer in the desk chat reads so far ('': nothing to show). */
   | { kind: 'desk_delta'; channelId: number; text: string }
@@ -56,7 +59,8 @@ type Live = {
   systemVersion: number
   /** Bumps when a 监控 finished a check (its last run and next check time changed). */
   watchesVersion: number
-  /** Bumps when the 表情包 collection, its settings or a group's switches changed. */
+  /** Bumps when the 表情包 collection, its settings or a group's switches changed, or a 桌宠 being drawn
+   * (「形象」 shows both). */
   stickersVersion: number
   /** Bumps when a group's 黑话, the learning model or a group's switches changed. */
   slangVersion: number
@@ -180,6 +184,10 @@ export function LiveProvider({ children }: { children: ReactNode }) {
         emit({ kind, message: json(event) as Message })
       })
     }
+    source.addEventListener('reaction', (event) => {
+      const update = json(event) as { channel_id: number; message_id: number; reactions: Reaction[] }
+      emit({ kind: 'reaction', channelId: update.channel_id, messageId: update.message_id, reactions: update.reactions })
+    })
     source.addEventListener('desk_delta', (event) => {
       const update = json(event) as { channel_id: number; text: string }
       emit({ kind: 'desk_delta', channelId: update.channel_id, text: update.text })
@@ -187,6 +195,7 @@ export function LiveProvider({ children }: { children: ReactNode }) {
     source.addEventListener('system', () => setSystemVersion((v) => v + 1))
     source.addEventListener('avatars', () => setAvatarsVersion((v) => v + 1))
     source.addEventListener('stickers', () => setStickersVersion((v) => v + 1))
+    source.addEventListener('pet_art', () => setStickersVersion((v) => v + 1)) // 「形象 → 桌宠」, the same page
     source.addEventListener('slang', () => setSlangVersion((v) => v + 1))
     source.addEventListener('memories', () => setMemoriesVersion((v) => v + 1))
     source.addEventListener('issues', () => setIssuesVersion((v) => v + 1))

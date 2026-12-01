@@ -958,6 +958,7 @@ function run() {
         open: () => openNest(),
         openChat: () => openChat(),
         openHome: () => openChat('@home'),
+        drawPet: (botId) => openChat(`@pet-art:${botId}`),
         openConnection: () => openConnection(),
         openExecutor: WINDOWS ? () => openExecutor() : undefined,
         updateItem: () => updates?.menuItem() ?? null,

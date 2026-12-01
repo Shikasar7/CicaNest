@@ -14,6 +14,7 @@ from nest import __version__, plugin_code
 from nest.api.auth import require_token
 from nest.core import egress, market
 from nest.core.mcp_plugins import secret_ref
+from nest.core.pet_art import PLUGIN_PREFIX, ArtError
 from nest.core.plugins import UNTRUSTED, ZIP_MAX, PluginError, UntrustedPlugin, newer, read_manifest
 from nest.storage.settings import SettingsRepo
 
@@ -117,13 +118,23 @@ async def model_kinds() -> list[dict[str, Any]]:
 
 @router.get("/pet-plugins")
 async def pet_plugins(request: Request) -> dict[str, Any]:
-    """Pets, skins and accessories from plugins that are on: the desktop app fetches their files."""
-    return {"plugins": await asyncio.to_thread(request.app.state.plugins.pets)}
+    """Pets, skins and accessories from plugins that are on, and the pets drawn in the app
+    (「形象 → 桌宠」, as nest's own plugins `nest.pet-<id>`): the desktop app fetches their files."""
+    plugins = await asyncio.to_thread(request.app.state.plugins.pets)
+    drawn = getattr(request.app.state, "pet_art", None)
+    return {"plugins": plugins + (await drawn.listed() if drawn is not None else [])}
 
 
 @router.get("/pet-plugins/{plugin_id}/file")
 async def pet_file(request: Request, plugin_id: str, path: str) -> dict[str, Any]:
     """One file of a plugin's pet folder, as base64 (the desktop app's requests read text)."""
+    drawn = getattr(request.app.state, "pet_art", None)
+    if plugin_id.startswith(PLUGIN_PREFIX) and drawn is not None:
+        try:
+            data = await drawn.live_file(plugin_id, path)
+        except ArtError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from None
+        return {"data": base64.b64encode(data).decode("ascii")}
     try:
         found = request.app.state.plugins.pet_file(plugin_id, path)
     except PluginError as exc:

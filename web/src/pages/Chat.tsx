@@ -39,11 +39,12 @@ import { Keepsakes } from '@/components/chat/Keepsakes'
 import { MeGlyph } from '@/components/chat/MyAvatar'
 import { NewCompanion } from '@/components/chat/NewCompanion'
 import { Picture } from '@/components/chat/Picture'
+import { ReactButton, ReactionChips, ReactionPicker } from '@/components/chat/Reactions'
 import { Reminders } from '@/components/chat/Reminders'
-import { RoomScene } from '@/components/chat/RoomScene'
+import { ChatBackdrop } from '@/components/chat/Backdrop'
 import { Welcome } from '@/components/chat/Samples'
 import { Search } from '@/components/chat/Search'
-import { StickerPacks } from '@/components/chat/StickerPacks'
+import { Looks, type LooksTab } from '@/components/chat/Looks'
 import { StickerPicker } from '@/components/chat/StickerPicker'
 import { TakeBack } from '@/components/chat/TakeBack'
 import { UnreadBadge, useUnreadCounting } from '@/components/chat/Unread'
@@ -77,6 +78,7 @@ import { platformName } from '@/lib/platforms'
 import { STAGED_MAX, forget, lineOf, stage, upload, type Staged } from '@/lib/staged-pictures'
 import { stickerImage, stickerOf } from '@/lib/sticker-packs'
 import { DOT, HOME, botKey, groupKey, unreadOf, useUnread } from '@/lib/unread'
+import { useLongPress, YOU } from '@/lib/reactions'
 import { cn } from '@/lib/utils'
 
 /** 桌面聊天: each bot's private chat with you, seen from here. What you type here she answers here; what was
@@ -233,6 +235,7 @@ const Bubble = memo(function Bubble({
   takeBack,
   again,
   play,
+  react,
 }: {
   message: Message
   botId: string
@@ -248,8 +251,16 @@ const Bubble = memo(function Bubble({
   play: (invite: Invite) => Promise<boolean>
   /** 重说 (only for her newest answer). */
   again: ((message: Message) => Promise<void>) | null
+  /** 表情回应: put an emoji on a message (on) or take yours off. */
+  react: (message: Message, emoji: string, on: boolean) => Promise<void>
 }) {
   const hers = message.from_self
+  const [picking, setPicking] = useState(false)
+  // You put 表情回应 on what she said here.
+  const reactable = hers && typedHere(message) && !message.recalled_at
+  const toggle = reactable ? (emoji: string, on: boolean) => void react(message, emoji, on) : null
+  const press = useLongPress(reactable ? () => setPicking(true) : null)
+  const reactions = message.reactions ?? []
   const own = hers && voiceOf(message.segments) !== null
   const sticker = stickerOf(message.segments)
   const invite = hers ? inviteOf(message.segments) : null
@@ -283,7 +294,22 @@ const Bubble = memo(function Bubble({
       ) : (
         <span aria-hidden className="w-10 shrink-0" />
       )}
-      <div className={cn('flex max-w-[72%] min-w-0 flex-col', !hers && 'items-end')}>
+      <div
+        {...press.handlers}
+        className={cn(
+          'relative flex max-w-[72%] min-w-0 flex-col transition-transform',
+          !hers && 'items-end',
+          press.pressed && 'scale-[.98] motion-reduce:scale-100',
+        )}
+      >
+        {picking && toggle && (
+          <ReactionPicker
+            mine={reactions.filter((r) => r.ids.includes(YOU)).map((r) => r.emoji)}
+            right={!hers}
+            onPick={toggle}
+            onClose={() => setPicking(false)}
+          />
+        )}
         {invite ? (
           <InviteCard invite={invite} name={botName} onPlay={play} fresh={fresh} />
         ) : sticker ? (
@@ -344,12 +370,14 @@ const Bubble = memo(function Bubble({
           </p>
         )}
         {own && <Voice botId={botId} message={message} />}
+        <ReactionChips reactions={reactions} onToggle={toggle} right={!hers} />
         {!typedHere(message) && <span className="px-2 pt-0.5 text-[11px] text-muted-foreground">来自平台</span>}
       </div>
       {/* Beside the bubble, not under it: a few short messages in a row stay close together. */}
       {hers ? (
         <span className="-ml-1.5 flex shrink-0 items-center self-end pb-1">
           {!own && !sticker && words && <Voice botId={botId} message={message} />}
+          {reactable && <ReactButton always={last} onClick={() => setPicking((v) => !v)} />}
           {again && <Again always={last} onClick={() => again(message)} />}
         </span>
       ) : (
@@ -579,15 +607,13 @@ function MoreMenu({ items }: { items: MenuItem[] }) {
   )
 }
 
-function Conversation({ bot, channel, activity, room, onKeepsakes, onReminders, onTasks, onFiles, onStickers, onGame, onBack }: {
+function Conversation({ bot, channel, activity, onKeepsakes, onReminders, onTasks, onFiles, onStickers, onGame, onBack }: {
   bot: DeskBot
   /** A phone: back to the list. */
   onBack?: () => void
   channel: number
   /** What she is doing in the 小窝 now (「在书房复习 · 专心」), when 她们的日子 is on. */
   activity: string
-  /** The room she is in, drawn faintly behind the chat ('': none). */
-  room: string
   onKeepsakes: () => void
   onReminders: () => void
   onTasks: () => void
@@ -730,6 +756,16 @@ function Conversation({ bot, channel, activity, room, onKeepsakes, onReminders, 
           if (item.text) setWaitingSince((since) => since && Date.now())
           return
         }
+        if (item.kind === 'reaction') {
+          if (item.channelId !== channel) return
+          setMessages((current) => {
+            if (!current) return current
+            const next = current.map((m) => (m.id === item.messageId ? { ...m, reactions: item.reactions } : m))
+            seen.set(channel, next)
+            return next
+          })
+          return
+        }
         if (item.kind !== 'message' && item.kind !== 'recall') return
         const message = item.message
         if (message.channel_id !== channel) return
@@ -742,7 +778,7 @@ function Conversation({ bot, channel, activity, room, onKeepsakes, onReminders, 
         setMessages((current) => {
           if (!current) return current
           const next = current.some((m) => m.id === message.id)
-            ? current.map((m) => (m.id === message.id ? message : m))
+            ? current.map((m) => (m.id === message.id ? { ...message, reactions: m.reactions } : m))
             : [...current, message]
           seen.set(channel, next)
           return next
@@ -879,6 +915,18 @@ function Conversation({ bot, channel, activity, room, onKeepsakes, onReminders, 
         await sendJson('DELETE', `/api/desk/${encodeURIComponent(bot.bot_id)}/messages/${message.id}`)
       } catch (e) {
         setNote('没撤回成')
+        setWhy((e as Error).message)
+      }
+    },
+    [bot.bot_id],
+  )
+  const react = useCallback(
+    async (message: Message, emoji: string, on: boolean) => {
+      const at = `/api/desk/${encodeURIComponent(bot.bot_id)}/messages/${message.id}/reactions`
+      try {
+        await (on ? sendJson('POST', at, { emoji }) : sendJson('DELETE', `${at}?emoji=${encodeURIComponent(emoji)}`))
+      } catch (e) {
+        setNote(on ? '表情没贴上' : '表情没撤掉')
         setWhy((e as Error).message)
       }
     },
@@ -1139,18 +1187,13 @@ function Conversation({ bot, channel, activity, room, onKeepsakes, onReminders, 
           onClose={() => setSearching(false)}
         />
       )}
-      {room && <RoomScene room={room} className="text-foreground/[0.06] dark:text-foreground/[0.05]" />}
+      <ChatBackdrop />
       <div
         ref={scroller}
         onScroll={onScroll}
         data-chat-scroller=""
         data-at-end="1"
         className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain pt-2 pb-4 [scrollbar-gutter:stable]"
-        style={{
-          backgroundImage:
-            'radial-gradient(color-mix(in oklch, var(--border) 80%, transparent) 1px, transparent 1.2px)',
-          backgroundSize: '22px 22px',
-        }}
       >
         {error && <p className="px-4 py-2 text-sm text-destructive">{error}</p>}
         {older === 'loading' && (
@@ -1188,6 +1231,7 @@ function Conversation({ bot, channel, activity, room, onKeepsakes, onReminders, 
                 last={row.message.id === lastMine?.id || row.message.id === lastAnswer}
                 takeBack={takeBack}
                 play={play}
+                react={react}
                 again={waitingSince === null && !writing && !blocked && answers.has(row.message.id) ? again : null}
               />
             ),
@@ -1508,7 +1552,6 @@ export function Chat({ standalone = false }: { standalone?: boolean }) {
     const now = life?.on ? life.people.find((p) => p.bot_id === botId)?.now : null
     return now ? `在${now.room}${now.doing}${now.mood ? ` · ${now.mood}` : ''}` : ''
   }
-  const roomOf = (botId: string) => (life?.on && life.people.find((p) => p.bot_id === botId)?.now?.room) || ''
   const [pane, setPane] = useState<Pane>('chat')
   // A phone shows the list or what is open, one at a time; the list first.
   const narrow = useNarrow()
@@ -1518,6 +1561,8 @@ export function Chat({ standalone = false }: { standalone?: boolean }) {
     setPane(next)
     setAtList(false)
   }, [])
+  // 「形象」 opened on 桌宠 for her (the desktop pet's 「给她画一个…」 / 「再画一套…」), else on 表情包.
+  const [looksFor, setLooksFor] = useState<{ bot: string; tab: LooksTab } | null>(null)
   // Leaving something opened from the list's own buttons: back to the list on a phone.
   const backToList = () => {
     setPane('chat')
@@ -1533,6 +1578,10 @@ export function Chat({ standalone = false }: { standalone?: boolean }) {
   const bot = listed?.find((b) => b.bot_id === selected) ?? listed?.[0] ?? null
   const showBot = useCallback((botId: string) => {
     if (botId === '@home') return open('home') // the tray's 「打开小窝」
+    if (botId.startsWith('@pet-art:')) {
+      setLooksFor({ bot: botId.slice('@pet-art:'.length), tab: 'pet' })
+      return open('stickers')
+    }
     setSelected(botId)
     setPane('chat')
     setAtList(false)
@@ -1664,7 +1713,17 @@ export function Chat({ standalone = false }: { standalone?: boolean }) {
   } else if (pane === 'settings') {
     main = <ChatSettings onClose={backToList} onHome={() => open('home')} />
   } else if (pane === 'stickers') {
-    main = <StickerPacks initialBot={bot?.bot_id ?? null} onClose={backToList} />
+    main = (
+      <Looks
+        key={looksFor ? `${looksFor.bot}:${looksFor.tab}` : 'looks'}
+        initialBot={looksFor?.bot ?? bot?.bot_id ?? null}
+        initialTab={looksFor?.tab}
+        onClose={() => {
+          setLooksFor(null)
+          backToList()
+        }}
+      />
+    )
   } else if (bots?.length === 0) {
     main = (
       <Welcome
@@ -1709,7 +1768,6 @@ export function Chat({ standalone = false }: { standalone?: boolean }) {
         bot={bot}
         channel={bot.channel_id}
         activity={activityOf(bot.bot_id)}
-        room={roomOf(bot.bot_id)}
         onKeepsakes={() => setPane('keepsakes')}
         onReminders={() => setPane('reminders')}
         onTasks={() => setPane('tasks')}
@@ -1801,13 +1859,16 @@ export function Chat({ standalone = false }: { standalone?: boolean }) {
           </button>
           <button
             type="button"
-            onClick={() => open('stickers')}
+            onClick={() => {
+              setLooksFor(null)
+              open('stickers')
+            }}
             aria-pressed={pane === 'stickers'}
-            title="表情包管理"
+            title="形象：表情包和桌宠"
             className={cn(footer, 'w-full', pane === 'stickers' && 'bg-card text-foreground')}
           >
             <Sticker className="size-4 shrink-0" />
-            <span className={phoneList ? 'inline' : 'hidden md:inline'}>表情包</span>
+            <span className={phoneList ? 'inline' : 'hidden md:inline'}>形象</span>
           </button>
           <button
             type="button"

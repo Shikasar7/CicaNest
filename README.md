@@ -41,11 +41,11 @@
 
 <img src="docs/images/tasks.webp" alt="一个任务的每一步：翻回忆、联网搜索、写文件，最后是她的汇报">
 
-**桌宠**（Windows）：她的话会在头顶冒出来，能拖着走、贴边藏起来，还会彼此打招呼。没有图的伙伴由 nest 画一个小人。
+**桌宠**（Windows）：她的话会在头顶冒出来，能拖着走、贴边藏起来，还会彼此打招呼。没有图的伙伴由 nest 画一个小人；也可以在聊天页「形象 → 桌宠」让 nest 照她的头像画一套，或者照[规则](docs/pets.md)自己画了传上去。
 
 <img src="docs/images/pets.webp" alt="桌宠：三个伙伴站在桌面上说话">
 
-她会记得你的喜好和约定，能看图、发语音。
+她会记得你的喜好和约定，能看图、发语音，也会给你的话贴个表情；聊天背景可以挑，也能换成自己的图。
 
 ### 一起玩
 
@@ -144,7 +144,7 @@ nest 跑在常开的另一台电脑上，Windows 只当聊天窗口和桌宠：
 > [!NOTE]
 > NapCat 在 2026 年 11 月停止了维护，官方镜像 `mlikiowa/napcat-docker` 已经从 Docker Hub 下架，nest 不自带它。已经有这个镜像的电脑照常能用；新电脑要先自己弄到一个 NapCat 镜像（比如在有它的电脑上 `docker save`，再到这台 `docker load`），在控制台「平台接入」页的「QQ 容器的镜像」里填它的名字。也可以自己运行任何一个 OneBot 11 协议端，在「伙伴」页加号时选「接我自己运行的协议端」，填它的 HTTP 地址、正向 WebSocket 地址和令牌。
 
-模型支持 OpenAI 兼容接口（Chat Completions、Responses）、Anthropic、Gemini（Gemini API 和 Vertex AI），以及 ChatGPT 的 Codex 订阅。每个 bot 可以再设一个备用模型。
+模型支持 OpenAI 兼容接口（Chat Completions、Responses）、Anthropic、Gemini（Gemini API 和 Vertex AI），以及 ChatGPT 的 Codex 订阅。每个 bot 可以再设一个备用模型。画图（表情包、桌宠、她给你画的图、你画我猜）可以用 Codex 订阅、OpenAI 兼容的图片接口（gpt-image、grok2api、中转、OpenRouter）、Gemini，或者你自己的 ComfyUI 工作流，在控制台「伙伴 → 画图」页选。
 
 > [!WARNING]
 > QQ 是用 NapCat 这类程序登录个人号，不是腾讯官方的机器人接口，违反 QQ 的用户协议。号可能被提示「风险设备」、限制功能甚至冻结。请用专门的小号，不要用主号。

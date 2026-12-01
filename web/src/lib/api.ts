@@ -309,7 +309,12 @@ export type Message = {
   received_at: number
   source: 'live' | 'backfill'
   recalled_at: number | null
+  /** 表情回应 on it (GET /api/channels/{id}/messages has them; a live "message" event does not). */
+  reactions?: Reaction[]
 }
+
+/** One emoji on a message, with who put it there (`ids`: "desk" is you, nest.core.desk.DESK_PEER). */
+export type Reaction = { emoji: string; count: number; names: string[]; ids: string[]; self: boolean }
 
 /** 小游戏: a game with a companion, as GET /api/games/current and the "game" event show it. */
 export type GameKind = 'gomoku' | 'reversi' | 'soup' | 'draw'

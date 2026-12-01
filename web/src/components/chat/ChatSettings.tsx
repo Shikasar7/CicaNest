@@ -1,7 +1,8 @@
 import { LayoutDashboard, X } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { useRef, type ReactNode } from 'react'
 
 import { AppearanceSettings } from '@/components/Appearance'
+import { BackdropSettings } from '@/components/chat/Backdrop'
 import { MyAvatar } from '@/components/chat/MyAvatar'
 import { DesktopOptions } from '@/components/DesktopOptions'
 import { Switch } from '@/components/ui/switch'
@@ -20,12 +21,13 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
 const pill =
   'flex shrink-0 items-center gap-1.5 rounded-full border px-4 py-2 text-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground'
 
-/** 设置 in the chat: your picture, how it looks, the sounds, and what the desktop app offers. The rest (bots,
+/** 设置 in the chat: your picture, how it looks (the chat's background too), the sounds, and what the desktop app offers. The rest (bots,
  * models, plugins…) is in the console. */
 export function ChatSettings({ onClose, onHome }: { onClose: () => void; onHome: () => void }) {
   const [autoRead, setAutoRead] = useAutoRead()
+  const pane = useRef<HTMLDivElement>(null)
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+    <div ref={pane} className="flex min-h-0 min-w-0 flex-1 flex-col">
       <div className="flex items-center gap-3 border-b px-5 py-4">
         <h2 className="text-base font-semibold">设置</h2>
         <button
@@ -41,6 +43,9 @@ export function ChatSettings({ onClose, onHome }: { onClose: () => void; onHome:
         <div className="mx-auto max-w-2xl">
           <Section title="外观">
             <AppearanceSettings sharing={false} />
+          </Section>
+          <Section title="聊天背景">
+            <BackdropSettings pane={pane} />
           </Section>
           <Section title="我的头像">
             <MyAvatar />

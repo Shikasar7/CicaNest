@@ -316,7 +316,8 @@ function YouDraw({
   }[game.status as 'won' | 'lost' | 'resigned']
   const latestFirst = [...draw.guesses].reverse()
   return (
-    <div className="min-h-0 w-full flex-1 overflow-y-auto px-3 pt-3 pb-4">
+    <div className="min-h-0 w-full flex-1 overflow-y-auto px-3 pt-3 pb-4 [scrollbar-gutter:stable]">
+      {/* 留好滚动条的位置：画板和图是正方形、边长跟着宽度走，滚动条一出一收整页会来回跳 */}
       <div className="mx-auto grid w-full max-w-[920px] gap-4 lg:grid-cols-[minmax(0,1fr)_17rem]">
         <div className="min-w-0 space-y-3">
           <section className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-3xl border bg-[linear-gradient(160deg,color-mix(in_oklch,var(--primary)_8%,var(--card)),var(--card))] px-5 py-3 shadow-sm">
@@ -477,7 +478,8 @@ function HerDraw({
     resigned: `答案是「${draw.word}」`,
   }[game.status as 'won' | 'lost' | 'resigned']
   return (
-    <div className="min-h-0 w-full flex-1 overflow-y-auto px-3 pt-3 pb-4">
+    <div className="min-h-0 w-full flex-1 overflow-y-auto px-3 pt-3 pb-4 [scrollbar-gutter:stable]">
+      {/* 留好滚动条的位置：画板和图是正方形、边长跟着宽度走，滚动条一出一收整页会来回跳 */}
       <div className="mx-auto grid w-full max-w-[920px] gap-4 lg:grid-cols-[minmax(0,1fr)_17rem]">
         <div className="min-w-0 space-y-3">
           <div className="flex justify-center">

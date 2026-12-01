@@ -28,6 +28,7 @@ from nest.core.events import (
     Event,
     MemberJoined,
     MessageEvent,
+    ReactionEvent,
     RecallEvent,
 )
 from nest.core.groups import is_desk_group
@@ -261,6 +262,10 @@ class Hub:
                         if self.brain is not None:
                             self.brain.on_recall(row)
                         self.broadcaster.publish("recall", row)
+                elif isinstance(event, ReactionEvent):
+                    shown = await self.store.react(event)
+                    if shown is not None:
+                        self.broadcaster.publish("reaction", shown)
                 elif isinstance(event, ChannelsSeen):
                     await self.store.name_channels(list(event.infos))
                     if event.infos:

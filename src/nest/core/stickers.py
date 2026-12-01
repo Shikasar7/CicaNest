@@ -34,6 +34,7 @@ from nest.adapters.common import download
 from nest.adapters.registry import capabilities_of
 from nest.core.broadcast import Broadcaster
 from nest.core.events import ChannelRef, MessageEvent, Segment
+from nest.core.painting import PainterHub
 from nest.core.segments import render_text
 from nest.llm.base import ChatMessage, ProviderError
 from nest.llm.purpose import for_purpose
@@ -391,11 +392,14 @@ class StickerKeeper:
         our_accounts: set[str] | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
         describe_idle: float = 300.0,
+        painter: PainterHub | None = None,
     ) -> None:
         self.store = StickerStore(db)
         self.groups = GroupFeatureStore(db)
         self.settings = SettingsRepo(db)
         self.providers = providers
+        # 画图: the app's, with its settings; on its own (tests), the first Codex model draws.
+        self.painter = painter if painter is not None else PainterHub(db, providers, None)
         self.broadcaster = broadcaster
         self.folder = folder
         # The brain's set (mutated in place): our bots' own stickers are not collected.
@@ -628,21 +632,23 @@ class StickerKeeper:
         """Have a model draw a sticker and add it. With a bot, it is drawn as that character (`avatar`: the
         reference picture) and only that bot sends it; `style`: how it looks (a 表情包套装 has its own);
         `wait`: while another picture is being drawn, wait for it rather than refuse. StickerError,
-        ProviderError or ProviderUnavailable say why there is no picture."""
-        runtime = self.providers.drawing()
-        if runtime is None:
-            raise StickerError("没有能画图的模型：先在「模型」页加一个 Codex（ChatGPT 订阅）模型")
+        ProviderError or ProviderUnavailable say why there is no picture. The row has `note` when the 画法
+        drew it not quite as asked (without her picture, say)."""
+        if not self.painter.ready("sticker"):
+            raise StickerError(f"没有能画图的画法：{self.painter.why_not('sticker')}")
         if self._drawing.locked() and not wait:
             raise StickerError("正在画另一张，画完再来")
         async with self._drawing:
-            images = (data_url(await asyncio.to_thread(preview_png, avatar)),) if avatar else ()
-            drawn = await runtime.draw(draw_prompt(idea, bot_name, style), images)
+            references = (await asyncio.to_thread(preview_png, avatar),) if avatar else ()
+            drawn = await self.painter.draw(
+                draw_prompt(idea, bot_name, style), use="sticker", references=references, bot_id=bot_id
+            )
             try:
-                png = await asyncio.to_thread(shrink_png, drawn)
+                png = await asyncio.to_thread(shrink_png, drawn.picture)
             except (OSError, ValueError) as exc:
-                raise StickerError(f"模型画的图打不开（{type(exc).__name__}）") from None
+                raise StickerError(f"画出来的图打不开（{type(exc).__name__}）") from None
             row, _ = await self.add_own(png, "drawn", bot_id)
-            return row
+            return {**row, "note": drawn.note}
 
     async def _download(self, url: str, account: str = "") -> bytes:
         """Through the account that saw the picture (its proxy); the network itself when it has gone. A test's

@@ -216,7 +216,8 @@ def render(
     quoted = f"（回复 {row['quoted']}）" if row.get("quoted") else ""
     # What the files sent with it say (nest.core.desk_files), as it is.
     material = f"\n{row['material']}" if row.get("material") else ""
-    return f"{mark}{who}{quoted}：{text}{recalled}{material}"
+    reacted = str(row.get("reacted") or "")  # 表情回应 (nest.core.reactions)
+    return f"{mark}{who}{quoted}：{text}{recalled}{reacted}{material}"
 
 
 def build_prompt(
@@ -238,13 +239,14 @@ def build_prompt(
     people: str = "",
     life: str = "",
     for_all: bool = False,
+    react: str = "",
 ) -> list[ChatMessage]:
     """`stickers`: what the bot may send, numbered from 1 in this order (表情包); `glossary`: the group's
     terms that occur in these messages (黑话); `tone`: how it talks (语气; None or 跟人设走: as the persona
     says); `voice`: it may speak a reply (发语音), `sing`: and was asked to sing; `reply_lines`: how many
     lines this reply may have (一次最多发, 分条频率); `people`: what it remembers of who is talking (长期记忆,
-    nest.core.memory); `for_all`: the user spoke to their whole 桌面群 and this bot takes it. Without them the
-    prompt is exactly the plain one."""
+    nest.core.memory); `for_all`: the user spoke to their whole 桌面群 and this bot takes it; `react`: what
+    she is told about 表情回应 (nest.core.reactions.hint). Without them the prompt is the plain one."""
     rules = RULES.format(lines=_lines_rule(reply_lines), place=place)
     system = (persona.strip() or f"你是群里的{bot_name}。") + "\n" + rules + _manner(tone)
     if glossary:
@@ -277,6 +279,8 @@ def build_prompt(
         )
     else:
         parts.append(f"只输出你要发的话（{_lines_limit(reply_lines)}），或 SKIP。")
+    if react:
+        parts.insert(-1, react)
     if voice:
         parts.insert(-1, SING_HINT if sing else VOICE_HINT)
     if tone is not None and (said := reminder(tone, answer=False)):
@@ -353,6 +357,7 @@ def build_private_prompt(
     stickers: list[str] | None = None,
     life: str = "",
     bubbles: bool = False,
+    react: str = "",
 ) -> list[ChatMessage]:
     """A private chat: everything the other person says is to the bot, so nothing is marked as calling it.
     `memory`: what older talk came to (nest.core.brain._remember); `people`: what it remembers of them
@@ -361,14 +366,15 @@ def build_private_prompt(
     `now`: she is told the time, and long pauses in the talk are marked (「（过了 3 小时）」);
     None: neither. `stickers`: the 表情包 she may send here (the desk chat), numbered from 1. `life`: what
     she is doing in the 小窝 (nest.core.life). `bubbles`: short lines are shown as messages of their own
-    (the desk chat)."""
+    (the desk chat). `react`: what she is told about 表情回应 (nest.core.reactions.hint)."""
     rules = PRIVATE_RULES.format(place=place) + (BUBBLES_HINT if bubbles else "")
     system = (persona.strip() or f"你是{bot_name}。") + "\n" + rules + _manner(tone)
 
     def show(row: dict[str, Any]) -> str:
         text = " ".join(str(row.get("text") or "").split())[: _room(row, 500)] or "[非文本]"
         who = speaker(row, bot_name) if row.get("from_self") else row["sender_name"]
-        return f"{who}：{text}" + ("（已撤回）" if row.get("recalled_at") else "")
+        recalled = "（已撤回）" if row.get("recalled_at") else ""
+        return f"{who}：{text}{recalled}{row.get('reacted') or ''}"
 
     last: list[float] = []
 
@@ -403,6 +409,8 @@ def build_private_prompt(
         parts.append(SING_HINT if sing else VOICE_HINT)
     if note:
         parts.append(note)
+    if react:
+        parts.append(react)
     if stickers:
         listed = "\n".join(f"[表情{n}] {text}" for n, text in enumerate(stickers, 1))
         parts.append(

@@ -24,6 +24,7 @@ from nest.api.routes_accounts import router as accounts_router
 from nest.api.routes_appearance import router as appearance_router
 from nest.api.routes_approvals import router as approvals_router
 from nest.api.routes_avatars import router as avatars_router
+from nest.api.routes_backdrop import router as backdrop_router
 from nest.api.routes_bot_admin import router as bot_admin_router
 from nest.api.routes_bots import router as bots_router
 from nest.api.routes_companion_packs import router as companion_packs_router
@@ -39,8 +40,10 @@ from nest.api.routes_life import router as life_router
 from nest.api.routes_live import router as live_router
 from nest.api.routes_memories import router as memories_router
 from nest.api.routes_models import router as models_router
+from nest.api.routes_painting import router as painting_router
 from nest.api.routes_persona_sets import router as persona_sets_router
 from nest.api.routes_personas import router as personas_router
+from nest.api.routes_pet_art import router as pet_art_router
 from nest.api.routes_plugins import router as plugins_router
 from nest.api.routes_qq_password import router as qq_password_router
 from nest.api.routes_reminders import router as reminders_router
@@ -87,7 +90,10 @@ from nest.core.memory import MemoryKeeper
 from nest.core.offline_alert import OfflineAlert
 from nest.core.openers import OpenerKeeper
 from nest.core.outreach import OutreachKeeper
+from nest.core.painting import PainterHub
+from nest.core.pet_art import PetArtKeeper
 from nest.core.plugins import PluginManager
+from nest.core.reactions import ReactionSettings
 from nest.core.reminders import ReminderKeeper
 from nest.core.routines import RoutineKeeper
 from nest.core.sandbox import Docker, Sandbox, Spawner
@@ -268,6 +274,8 @@ def create_app(
             app.state.brain.life = app.state.life
             await app.state.life.start()
             app.state.brain.desk = app.state.desk
+            app.state.reactions = ReactionSettings(db)
+            app.state.brain.reactions = app.state.reactions  # 表情回应
             app.state.keepsakes = KeepsakeKeeper(db)
             app.state.brain.keepsakes = app.state.keepsakes
             app.state.reminders = ReminderKeeper(db, app.state.brain, app.state.desk, app.state.broadcaster)
@@ -291,8 +299,16 @@ def create_app(
             await app.state.approvals.start()
             app.state.mcp = McpHub(db, app.state.plugins, app.state.sandbox, secrets, app.state.broadcaster)
             await app.state.mcp.load()
-            app.state.drawing = Drawing(
+            app.state.painter = PainterHub(
+                db,
                 app.state.providers,
+                secrets,
+                record=repo.record_llm_call,
+                transport=watch_transport,
+            )
+            await app.state.painter.reload()
+            app.state.drawing = Drawing(
+                app.state.painter,
                 app.state.desk,
                 app.state.desk_media,
                 app.state.workspace,
@@ -333,6 +349,7 @@ def create_app(
                 settings.data_dir / "stickers",
                 our_accounts=app.state.brain.our_accounts,
                 transport=watch_transport,
+                painter=app.state.painter,
             )
             await app.state.stickers.start()
             app.state.stickers.adapters = app.state.hub.adapters
@@ -342,6 +359,15 @@ def create_app(
             )
             await app.state.sticker_packs.start()
             app.state.brain.packs = app.state.sticker_packs
+            app.state.pet_art = PetArtKeeper(
+                db,
+                app.state.painter,
+                functools.partial(_face, app.state.avatars),
+                app.state.broadcaster,
+                lambda: app.state.brain.bots,
+                settings.data_dir / "pet-art",
+            )
+            await app.state.pet_art.start()
             app.state.speech = SpeechKeeper(db, app.state.secrets, transport=watch_transport)
             await app.state.speech.reload()
             app.state.brain.speech = app.state.speech
@@ -500,6 +526,7 @@ def create_app(
                 await app.state.memory.stop()
                 await app.state.knowledge.stop()
                 await app.state.life.stop()
+                await app.state.pet_art.stop()
                 await app.state.sticker_packs.stop()
                 await app.state.stickers.stop()
                 await app.state.providers.aclose()
@@ -552,7 +579,10 @@ def create_app(
     app.include_router(bot_admin_router)
     app.include_router(issues_router)
     app.include_router(speech_router)
+    app.include_router(painting_router)
+    app.include_router(pet_art_router)
     app.include_router(avatars_router)
+    app.include_router(backdrop_router)
     app.include_router(models_router)
     app.include_router(personas_router)
     app.include_router(persona_sets_router)

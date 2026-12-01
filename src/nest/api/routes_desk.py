@@ -38,6 +38,7 @@ from nest.core.desk import (
     sort_bots,
 )
 from nest.core.desk_media import FILE_EXT, MAX_PICTURE, MAX_PICTURES, content_type
+from nest.core.reactions import known
 from nest.llm.speech import SpeechError
 from nest.storage.bots import BotChannel, BotConfig
 from nest.storage.settings import SettingsRepo
@@ -62,6 +63,20 @@ class Words(BaseModel):
     sticker_id: int | None = None  # a 表情包 from the collection instead of words
     # Pictures sent along, with or without words: their names, from POST /{bot_id}/pictures?keep=true.
     pictures: Annotated[list[str], Field(max_length=MAX_PICTURES)] = []
+
+
+class Reaction(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    emoji: Annotated[str, Field(min_length=1, max_length=16)]
+
+
+def reaction_of(emoji: str) -> str:
+    """One of the 表情回应 that can be put on (nest.core.reactions.EMOJIS), or 422."""
+    found = known(emoji)
+    if found is None:
+        raise HTTPException(status_code=422, detail="这个表情贴不了")
+    return found
 
 
 class Aloud(BaseModel):
@@ -271,6 +286,42 @@ async def take_back(request: Request, bot_id: str, message_id: int) -> dict[str,
         raise HTTPException(status_code=409, detail="只能撤回你自己在这里说的")
     if row["recalled_at"] is None:
         await state.desk.take_back([chats[row["channel_id"]].channel], row["external_id"])
+    return {"ok": True}
+
+
+async def _reactable(request: Request, bot_id: str, message_id: int) -> tuple[BotChannel, dict[str, Any]]:
+    """Her chat with you that has this message, and the message, when a 表情回应 can go on it."""
+    chats = {c.channel_id: c for c in chats_of(_bot(request, bot_id))}
+    row = await request.app.state.store.message(message_id)
+    if row is None or row["channel_id"] not in chats:
+        raise HTTPException(status_code=404, detail="没有这条消息")
+    if not from_app(row["external_id"]):
+        raise HTTPException(status_code=409, detail="平台上来的消息还不能贴表情")
+    if row["recalled_at"] is not None:
+        raise HTTPException(status_code=409, detail="这条已经撤回了")
+    return chats[row["channel_id"]], row
+
+
+@router.post("/{bot_id}/messages/{message_id}/reactions")
+async def react(request: Request, bot_id: str, message_id: int, body: Reaction) -> dict[str, Any]:
+    """表情回应: put an emoji on a message of her chat with you. She sees it next time she talks; it does not
+    wake her."""
+    emoji = reaction_of(body.emoji)
+    chat, row = await _reactable(request, bot_id, message_id)
+    state = request.app.state
+    await state.desk.react([chat.channel], await state.desk.name_of(chat), row["external_id"], emoji)
+    return {"ok": True}
+
+
+@router.delete("/{bot_id}/messages/{message_id}/reactions")
+async def unreact(
+    request: Request, bot_id: str, message_id: int, emoji: Annotated[str, Query(max_length=16)]
+) -> dict[str, Any]:
+    """Take your 表情回应 off again."""
+    emoji = reaction_of(emoji)
+    chat, row = await _reactable(request, bot_id, message_id)
+    state = request.app.state
+    await state.desk.react([chat.channel], "", row["external_id"], emoji, added=False)
     return {"ok": True}
 
 

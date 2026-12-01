@@ -42,12 +42,17 @@ export function StickerAdd({ bots, canDraw, reload }: { bots: Bot[]; canDraw: bo
 
   const draw = async () => {
     setAdded('')
-    const done = await drawing.run(() =>
-      sendJson<Sticker>('POST', '/api/stickers/draw', { idea: idea.trim(), bot_id: botId || null }),
-    )
+    let note = ''
+    const done = await drawing.run(async () => {
+      const row = await sendJson<Sticker & { note?: string }>('POST', '/api/stickers/draw', {
+        idea: idea.trim(),
+        bot_id: botId || null,
+      })
+      note = row.note ?? ''
+    })
     if (done) {
       setIdea('')
-      setAdded('画好了，看图模型写完描述后就能发')
+      setAdded(`画好了，看图模型写完描述后就能发${note ? `。${note}` : ''}`)
     }
   }
 
@@ -107,7 +112,9 @@ export function StickerAdd({ bots, canDraw, reload }: { bots: Bot[]; canDraw: bo
           {drawing.busy && <p className="text-xs text-muted-foreground">要一分钟左右，别关这一页</p>}
         </div>
         {!canDraw && (
-          <p className="text-xs text-muted-foreground">画图要用 Codex（ChatGPT 订阅）模型，先在「模型」页加一个。</p>
+          <p className="text-xs text-muted-foreground">
+            还没有能画图的画法：去<a href="#/painting" className="underline underline-offset-2">「画图」页</a>设一种。
+          </p>
         )}
       </div>
 

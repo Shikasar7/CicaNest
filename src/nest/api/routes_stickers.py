@@ -137,7 +137,7 @@ async def settings_view(state: Any) -> dict[str, Any]:
         "settings": keeper.config.view(),
         # Set while "vision_loaded" is false: that model is gone or failed to load.
         "vision_loaded": vision is not None and state.providers.get(vision) is not None,
-        "can_draw": state.providers.drawing() is not None,
+        "can_draw": state.stickers.painter.ready("sticker"),
         "count": count,
         "bytes": size,
         "counts": await keeper.store.counts(),

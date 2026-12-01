@@ -71,6 +71,20 @@ class RecallEvent:
     timestamp: float
 
 
+@dataclass(frozen=True, slots=True)
+class ReactionEvent:
+    """表情回应: an emoji stuck on (`added`) or taken off a message, by `sender_id`."""
+
+    channel: ChannelRef
+    message_id: str  # the message reacted to
+    sender_id: str
+    sender_name: str
+    emoji: str
+    timestamp: float
+    added: bool = True
+    from_self: bool = False
+
+
 JOINED = "（加入了群聊）"
 
 
@@ -115,7 +129,7 @@ class CaughtUp:
     until: float
 
 
-Event = MessageEvent | RecallEvent | CaughtUp | ChannelsSeen | MemberJoined
+Event = MessageEvent | RecallEvent | ReactionEvent | CaughtUp | ChannelsSeen | MemberJoined
 
 
 @dataclass(frozen=True, slots=True)

@@ -40,7 +40,7 @@
 |---|---|---|
 | `"skills": ["skills/x.md", …]` | 技能：一篇 Markdown，教伙伴怎么做一件事。开头可以写 front matter 的 `name:` 和 `description:`，不写就用第一个标题和第一行。伙伴需要时用 `read_skill` 读出全文照着做 | guides：会指挥伙伴做事，装之前用户要看全文 |
 | `"themes": ["themes/sakura.json", …]` | 主题：只有颜色。文件名是小写字母、数字和 `-`。格式可以在控制台「系统 → 外观」导出一份来看 | content |
-| `"pets": ["pets/xx", …]` | 桌宠：文件夹里有 `pet.json`（一只桌宠或一套皮肤）或 `acc.json`（一个配饰） | content |
+| `"pets": ["pets/xx", …]` | 桌宠：文件夹里有 `pet.json`（一只桌宠或一套皮肤）或 `acc.json`（一个配饰）。姿势表怎么画见 [pets.md](pets.md)；在聊天页「形象 → 桌宠」画好的一套也能存成这种插件包 | content |
 | `"stickers": ["stickers/xx", …]` | 一套表情包：文件夹里有 `pack.json`（`{"name": "…", "items": [{"mood": "开心", "file": "01.png"}]}`）和图（png、gif、webp、jpg，每张 8 MB 以内，最多 60 张）。装好后在聊天页「表情包」里拿给哪个伙伴用。在那里也能把画好的一套直接存成插件包 | content |
 | `"companion": "companion"` | 一整个伙伴（人设、说话示例），格式和控制台「导出伙伴」得到的一样，`companion.json` 里还可以用 `"avatar": "avatar.png"` 带头像。在聊天页「导入伙伴包」导入：同一个包里的表情包直接归她，桌宠和技能只给她用。例子见 [src/nest/samples](../src/nest/samples) | guides |
 | `"mcp": {"command": [...], "install": [...]}` | MCP 工具服务器。`install` 是装的时候在伙伴容器里跑的命令，`command` 是启动服务器的命令和参数。它在每个伙伴自己的容器里跑（Linux，有 Python 3.12 和 Node 22），只看得到自己的插件文件夹 | code |

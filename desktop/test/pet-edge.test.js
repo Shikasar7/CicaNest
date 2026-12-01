@@ -266,3 +266,16 @@ test('an accessory can bring its own hands (cat ears with cat paws); one without
   assert.equal(accessories.find((a) => a.label === '王冠').hands, null)
   fs.rmSync(root, { recursive: true, force: true })
 })
+
+test('her menu offers to draw her: another set, or a first one over the little figure', () => {
+  const calls = []
+  const act = new Proxy({}, { get: (_, name) => (...args) => calls.push([name, ...args]) })
+  const base = { name: '阿鲸', onTop: true, docked: false, accessories: [], do: act }
+  const drawn = petMenu({ ...base, skins: [{ id: 'default', label: '原版', chosen: true }] })
+  drawn.find((i) => i.label === '再画一套…').click()
+  const none = petMenu({ ...base, skins: [] })
+  assert.ok(none.some((i) => i.label === '给她画一个…'))
+  assert.deepEqual(calls, [['drawPet']])
+  const older = petMenu({ ...base, skins: [], do: { command() {} } })
+  assert.ok(!older.some((i) => i.label === '给她画一个…'))
+})

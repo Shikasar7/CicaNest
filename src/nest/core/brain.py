@@ -69,6 +69,8 @@ from nest.core.prompt import (
     split_voice,
     worth_sorting,
 )
+from nest.core.reactions import ReactionSettings, reacted, split_reaction
+from nest.core.reactions import hint as reaction_hint
 from nest.core.screenshots import ScreenshotReader, pictures
 from nest.core.segments import render_text
 from nest.core.slang import SlangLearner
@@ -224,6 +226,8 @@ class Draft:
     project: ProjectContext | None = None  # 项目资料: what the docs gave the answer (for 看源码)
     streamed: bool = False  # 逐字流式: seen being written, so its messages come without typing pauses
     invite: dict[str, str] | None = None  # 她邀请你玩: the game of the card that follows (nest.core.games)
+    reaction: str | None = None  # 表情回应: the emoji she puts on the message she answers
+    reaction_state: str | None = None  # "sent" | "trial"; None: none was put on
 
 
 class Brain:
@@ -271,6 +275,7 @@ class Brain:
         self.slang: SlangLearner | None = None
         self.memory: MemoryKeeper | None = None  # 长期记忆
         self.desk: Desk | None = None  # 桌面聊天: where answers to messages typed in the app go
+        self.reactions: ReactionSettings | None = None  # 表情回应: how often she puts one on
         self.keepsakes: KeepsakeKeeper | None = None  # 回忆档案 (伙伴模式)
         self.reminders: Any = None  # 提醒 (伙伴模式, nest.core.reminders.ReminderKeeper)
         self.tools: Any = None  # 做事 (伙伴模式, nest.core.tools.CompanionTools)
@@ -751,6 +756,8 @@ class Brain:
             draft = replace(draft, sticker_state="trial", reason=draft.reason + "，还会发一张表情")
         if draft.outcome == "would_reply" and draft.voice:
             draft = replace(draft, voice_state="trial", reason=draft.reason + "，会用语音说")
+        if draft.outcome == "would_reply" and draft.reaction is not None:
+            draft = replace(draft, reaction_state="trial", reason=f"{draft.reason}，会贴 {draft.reaction}")
         if not mention and draft.outcome in ("skipped", "failed") and not draft.maybe_sent:
             self.arbiter.release(self._round(bot, channel, draft.target), bot.id)
         searched = f"联网查了 {draft.searches} 次" if draft.searches else ""
@@ -1056,6 +1063,16 @@ class Brain:
         finally:
             self._remembering.discard(channel_id)
 
+    async def _reacted(self, channel_id: int, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """The 表情回应 on each message, for the prompt (「（你贴了 👍）」)."""
+        found = await self.store.reactions(channel_id, [str(r.get("external_id") or "") for r in rows])
+        if not found:
+            return rows
+        return [
+            r | {"reacted": reacted(found[r["external_id"]])} if r.get("external_id") in found else r
+            for r in rows
+        ]
+
     async def _quoted(
         self, bot: BotConfig, channel_id: int, rows: list[dict[str, Any]]
     ) -> list[dict[str, Any]]:
@@ -1148,6 +1165,10 @@ class Brain:
             at_desk = (
                 (private or desk_group) and self.desk is not None and from_app(target.get("external_id"))
             )
+            # 表情回应: in the desk chat for now, on the message she answers.
+            react = ""
+            if at_desk and self.reactions is not None and not answering and not target.get("from_self"):
+                react = reaction_hint(await self.reactions.level(bot.id))
             if at_desk and self.packs is not None and self.stickers is not None and not answering:
                 at_desk = await self.packs.desk_on(bot.id) and not await self.stickers.store.sent_lately(
                     channel.channel_id, bot.id, DESK_STICKER_EVERY
@@ -1179,6 +1200,8 @@ class Brain:
                 context, shown = with_files(context, shown)
             context = await self._quoted(bot, channel.channel_id, context)
             shown = await self._quoted(bot, channel.channel_id, shown)
+            context = await self._reacted(channel.channel_id, context)
+            shown = await self._reacted(channel.channel_id, shown)
             voice_asked = sing or _voice_asked(batch, called)
             speakable = await self._speakable(bot, channel, answering, voice_asked)
             glossary: list[tuple[str, str]] = []
@@ -1288,6 +1311,7 @@ class Brain:
                     + games_hint([*context, *shown])
                     + (await self.games.hint(bot.id) if self.games is not None else ""),
                     bubbles=self.desk is not None and from_app(target.get("external_id")),
+                    react=react,
                 )
             else:
                 messages = build_prompt(
@@ -1317,6 +1341,7 @@ class Brain:
                     for_all=is_desk_group(channel.channel)
                     and target["sender_id"] not in self._our_accounts
                     and not target.get("from_self"),
+                    react=react,
                 )
             terms = [term for term, _ in glossary]
             if answering:
@@ -1364,6 +1389,9 @@ class Brain:
                     invite = None
                 if invite is not None and not raw.strip():
                     raw = "一起玩吧～"
+            raw, reaction = split_reaction(raw)
+            if not react:
+                reaction = None
             offered = [self.stickers.describe_choice(s) for s in choices] if self.stickers else []
             raw, number = split_sticker(raw, offered)
             if self.group_games is not None and not _private(channel) and not is_desk_group(channel.channel):
@@ -1400,8 +1428,12 @@ class Brain:
                 )
                 if not (sing and speakable):  # a song is one voice message, its lines are its verses
                     reply, sticker = _fit(reply, sticker, lines, channel.reply_lines)
-            # A sticker alone is a reply too.
-            if not reply and not (sticker is not None and why == "模型没有给出内容"):
+            # A sticker alone is a reply too, and so is a 表情回应 (with or without a SKIP after it).
+            alone = sticker is not None and why == "模型没有给出内容"
+            if not reply and reaction is not None and why in ("模型没有给出内容", "模型选择不回"):
+                alone = True
+                sticker = None if why == "模型选择不回" else sticker
+            if not reply and not alone:
                 return Draft(
                     "skipped",
                     why,
@@ -1467,6 +1499,7 @@ class Brain:
                 project=project,
                 streamed=stream is not None and bool(stream.shown),
                 invite=invite,
+                reaction=reaction,
             )
 
     def _desk_stream(
@@ -1693,6 +1726,8 @@ class Brain:
     async def _send(self, bot: BotConfig, channel: BotChannel, draft: Draft) -> Draft:
         """_deliver, with a note in the reason when a reply meant to be spoken went out as text."""
         sent = await self._deliver(bot, channel, draft)
+        if sent.reaction_state == "sent" and sent.reply and sent.outcome == "replied":
+            sent = replace(sent, reason=f"{sent.reason}；贴了 {sent.reaction}")
         if draft.invite is not None and sent.outcome == "replied" and self.games is not None:
             try:
                 await self.games.invite(bot, channel, **draft.invite)
@@ -1716,6 +1751,10 @@ class Brain:
         at_desk = self._at_desk(draft)  # shown in the app: needs no connection, and comes as text
         if not at_desk and self.adapters.get(bot.account_id) is None:
             return replace(draft, outcome="failed", reason="这个账号没有在运行，没有发出")
+        if draft.reaction is not None:
+            draft = await self._react(bot, channel, draft, at_desk=at_desk)
+            if not draft.reply and draft.sticker is None:
+                return draft
         said = False
         capable = capabilities_of(channel.channel.platform)
         if draft.reply and draft.voice and self.speech is not None and not at_desk:
@@ -1784,6 +1823,19 @@ class Brain:
             return replace(draft, sticker_state=state, reason="已发送，还发了一张表情")
         why = sent.reason.removeprefix("发送失败：").removeprefix("发送结果不确定，没有重发：")
         return replace(draft, sticker_state=state, reason=f"已发送；表情没发出：{why}")
+
+    async def _react(self, bot: BotConfig, channel: BotChannel, draft: Draft, *, at_desk: bool) -> Draft:
+        """表情回应 on the message she answers, before any words. Only in the desk chat for now: elsewhere it
+        is left out (and a reply that was only that is none)."""
+        target = draft.target or {}
+        if not at_desk or self.desk is None or not target.get("external_id"):
+            if draft.reply or draft.sticker is not None:
+                return replace(draft, reaction=None)
+            return replace(draft, outcome="skipped", reason="只想贴个表情，但这里贴不了", reaction=None)
+        await self.desk.react_as(bot, channel, str(target["external_id"]), draft.reaction or "")
+        if draft.reply or draft.sticker is not None:
+            return replace(draft, reaction_state="sent")
+        return replace(draft, outcome="replied", reaction_state="sent", reason=f"贴了 {draft.reaction}")
 
     def _typing(self, line: str) -> float:
         return min(self.policy.typing_max, 0.8 + len(line) / self.policy.typing_chars_per_second)

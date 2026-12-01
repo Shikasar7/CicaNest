@@ -356,3 +356,95 @@ html[data-desktop].dark {
         transition-duration: 0.01ms !important;
     }
 }
+
+/* 聊天背景 (lib/backdrop.ts, components/chat/Backdrop.tsx): behind the messages, in the theme's own colours. */
+.backdrop {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    pointer-events: none;
+}
+.backdrop::before,
+.backdrop::after {
+    position: absolute;
+}
+.backdrop-dots {
+    background-image: radial-gradient(color-mix(in oklch, var(--border) 80%, transparent) 1px, transparent 1.2px);
+    background-size: 22px 22px;
+}
+.backdrop-grid {
+    --line: color-mix(in oklch, var(--border) 65%, transparent);
+    background-image: linear-gradient(var(--line) 1px, transparent 1px), linear-gradient(90deg, var(--line) 1px, transparent 1px);
+    background-size: 28px 28px;
+}
+.backdrop-glow {
+    background-image:
+        radial-gradient(70% 60% at 6% 0%, color-mix(in oklch, var(--primary) 16%, transparent), transparent 70%),
+        radial-gradient(55% 55% at 100% 24%, rgb(246 168 196 / 0.22), transparent 70%),
+        radial-gradient(65% 60% at 18% 100%, rgb(150 205 245 / 0.22), transparent 70%),
+        radial-gradient(50% 50% at 94% 96%, rgb(250 214 130 / 0.24), transparent 70%);
+}
+.dark .backdrop-glow {
+    opacity: 0.5;
+}
+.backdrop-flowers {
+    background-image: linear-gradient(180deg, color-mix(in oklch, var(--primary) 6%, transparent), transparent 70%);
+}
+.backdrop-flowers::before {
+    content: '';
+    inset: 0;
+    background-color: color-mix(in oklch, var(--primary) 20%, transparent);
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cdefs%3E%3Cg id='f'%3E%3Ccircle cy='-4.2' r='2.8'/%3E%3Ccircle cx='4' cy='-1.3' r='2.8'/%3E%3Ccircle cx='2.47' cy='3.4' r='2.8'/%3E%3Ccircle cx='-2.47' cy='3.4' r='2.8'/%3E%3Ccircle cx='-4' cy='-1.3' r='2.8'/%3E%3Ccircle r='1' fill-opacity='.5'/%3E%3C/g%3E%3C/defs%3E%3Cuse href='%23f' transform='translate(24 30) rotate(0) scale(1.1)'/%3E%3Cuse href='%23f' transform='translate(96 20) rotate(20) scale(0.8)'/%3E%3Cuse href='%23f' transform='translate(66 80) rotate(10) scale(1.3)'/%3E%3Cuse href='%23f' transform='translate(124 100) rotate(35) scale(0.9)'/%3E%3Cuse href='%23f' transform='translate(22 114) rotate(50) scale(0.75)'/%3E%3Cg fill-opacity='.45'%3E%3Cellipse cx='38' cy='40' rx='3.4' ry='1.4' transform='rotate(35 38 40)'/%3E%3Cellipse cx='80' cy='92' rx='3.8' ry='1.5' transform='rotate(-25 80 92)'/%3E%3Cellipse cx='110' cy='28' rx='3' ry='1.2' transform='rotate(60 110 28)'/%3E%3C/g%3E%3Cg fill-opacity='.6'%3E%3Ccircle cx='56' cy='14' r='1.2'/%3E%3Ccircle cx='118' cy='60' r='1.1'/%3E%3Ccircle cx='40' cy='70' r='1'/%3E%3Ccircle cx='92' cy='126' r='1.2'/%3E%3Ccircle cx='6' cy='80' r='1'/%3E%3C/g%3E%3C/svg%3E") 0 0 / 140px 140px repeat;
+}
+.dark .backdrop-flowers::before {
+    background-color: color-mix(in oklch, var(--primary) 11%, transparent);
+}
+.backdrop-clouds {
+    background-image: linear-gradient(
+        180deg,
+        color-mix(in oklch, #9fd0f5 30%, var(--background)),
+        color-mix(in oklch, #9fd0f5 10%, var(--background)) 70%,
+        var(--background)
+    );
+}
+.backdrop-clouds::before {
+    content: '';
+    inset: 0;
+    background-color: rgb(255 255 255 / 0.8);
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='300' height='200'%3E%3Cdefs%3E%3Cg id='c'%3E%3Ccircle r='13'/%3E%3Ccircle cx='17' cy='-9' r='17'/%3E%3Ccircle cx='36' cy='-2' r='12'/%3E%3Crect x='-13' y='-2' width='61' height='15' rx='7.5'/%3E%3C/g%3E%3C/defs%3E%3Cuse href='%23c' transform='translate(46 52)'/%3E%3Cuse href='%23c' transform='translate(196 128) scale(.72)'/%3E%3Cuse href='%23c' transform='translate(238 34) scale(.42)'/%3E%3Cuse href='%23c' transform='translate(34 168) scale(.5)'/%3E%3C/svg%3E") 0 0 / 300px 200px repeat;
+}
+.dark .backdrop-clouds {
+    background-image: linear-gradient(180deg, color-mix(in oklch, #3d6596 32%, var(--background)), var(--background) 85%);
+}
+.dark .backdrop-clouds::before {
+    background-color: rgb(255 255 255 / 0.055);
+}
+.backdrop-night {
+    background-image: linear-gradient(
+        180deg,
+        color-mix(in oklch, #6d6fd8 20%, var(--background)),
+        color-mix(in oklch, #f2a7c3 14%, var(--background))
+    );
+}
+.backdrop-night::before {
+    content: '';
+    inset: 0;
+    background-color: color-mix(in oklch, #6b6fd0 50%, transparent);
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cdefs%3E%3Cpath id='s' d='M0-5Q.8-.8 5 0Q.8.8 0 5Q-.8.8-5 0Q-.8-.8 0-5Z'/%3E%3C/defs%3E%3Cuse href='%23s' transform='translate(30 40) scale(1)'/%3E%3Cuse href='%23s' transform='translate(150 26) scale(0.7)'/%3E%3Cuse href='%23s' transform='translate(96 120) scale(1.2)'/%3E%3Cuse href='%23s' transform='translate(190 160) scale(0.8)'/%3E%3Cuse href='%23s' transform='translate(40 186) scale(0.6)'/%3E%3Cg fill-opacity='.7'%3E%3Ccircle cx='70' cy='20' r='1.1'/%3E%3Ccircle cx='120' cy='70' r='.9'/%3E%3Ccircle cx='200' cy='96' r='1.2'/%3E%3Ccircle cx='16' cy='110' r='1'/%3E%3Ccircle cx='150' cy='200' r='1.1'/%3E%3Ccircle cx='86' cy='170' r='.8'/%3E%3Ccircle cx='180' cy='12' r='.9'/%3E%3C/g%3E%3C/svg%3E") 0 0 / 220px 220px repeat;
+}
+/* The moon: a round hole with its shadow beside it shows only the crescent. */
+.backdrop-night::after {
+    content: '';
+    top: 34px;
+    right: 64px;
+    width: 46px;
+    height: 46px;
+    border-radius: 50%;
+    box-shadow: 12px 8px 0 0 rgb(243 201 105 / 0.75);
+}
+.dark .backdrop-night {
+    background-image: linear-gradient(180deg, #141936, #1d1832 65%, #261b30);
+}
+.dark .backdrop-night::before {
+    background-color: rgb(255 246 214 / 0.65);
+}

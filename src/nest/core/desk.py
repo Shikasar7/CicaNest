@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any
 
 from nest.core.desk_files import file_line
 from nest.core.desk_media import picture_url
-from nest.core.events import ActionResult, ChannelRef, MessageEvent, RecallEvent, Segment
+from nest.core.events import ActionResult, ChannelRef, MessageEvent, ReactionEvent, RecallEvent, Segment
 from nest.storage.bots import UNSET, BotChannel, BotConfig, BotRepo
 from nest.storage.db import Database
 from nest.storage.messages import MessageStore
@@ -36,7 +36,7 @@ CHOSEN = "desk_chats"  # setting: bot id -> the private chat (channel id) its de
 ORDER = "desk_order"  # setting: bot ids in the order the desk lists them
 MUTED = "desk_muted"  # setting: chats on 免打扰 (still received, never reminded of): "bot:<id>", "group:<id>"
 
-Emit = Callable[[MessageEvent | RecallEvent], Awaitable[None]]
+Emit = Callable[[MessageEvent | RecallEvent | ReactionEvent], Awaitable[None]]
 
 if TYPE_CHECKING:
     from nest.core.groups import DeskGroups
@@ -291,6 +291,42 @@ class Desk:
         """撤回 a message of the desk chat, wherever it is stored: its words are removed."""
         for ref in refs:
             await self.emit(RecallEvent(channel=ref, message_id=message_id, timestamp=time.time()))
+
+    async def react(
+        self, refs: Sequence[ChannelRef], name: str, message_id: str, emoji: str, *, added: bool = True
+    ) -> None:
+        """表情回应 from the person here (`name`) on a message of the desk chat, put on (or taken off)
+        wherever it is stored."""
+        for ref in refs:
+            await self.emit(
+                ReactionEvent(
+                    channel=ref,
+                    message_id=message_id,
+                    sender_id=DESK_PEER,
+                    sender_name=name,
+                    emoji=emoji,
+                    timestamp=time.time(),
+                    added=added,
+                )
+            )
+
+    async def react_as(self, bot: BotConfig, channel: BotChannel, message_id: str, emoji: str) -> None:
+        """Her 表情回应 on a message of the desk chat: in her own chat, and in the other members' copies of a
+        桌面群."""
+        now = time.time()
+        copies = await self.groups.copies(channel.channel) if self.groups is not None else []
+        for ref, own in ((channel.channel, True), *((ref, False) for ref in copies)):
+            await self.emit(
+                ReactionEvent(
+                    channel=ref,
+                    message_id=message_id,
+                    sender_id=bot.self_id,
+                    sender_name=bot.name,
+                    emoji=emoji,
+                    timestamp=now,
+                    from_self=own,
+                )
+            )
 
     async def deliver(
         self, bot: BotConfig, channel: BotChannel, segments: Sequence[Segment], *, kind: str = ""

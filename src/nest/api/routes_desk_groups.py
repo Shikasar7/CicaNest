@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from nest.api.auth import require_token
-from nest.api.routes_desk import _body
+from nest.api.routes_desk import Reaction, _body, reaction_of
 from nest.api.text import has_bad_chars
 from nest.core.desk import (
     DEFAULT_NAME,
@@ -155,6 +155,53 @@ async def take_back(request: Request, group_id: int, message_id: int) -> dict[st
     return {"ok": True}
 
 
+async def _reactable(request: Request, group_id: int, message_id: int) -> tuple[list[Any], dict[str, Any]]:
+    """Every member's copy of the group (their channel refs) and the message in the window's, when a 表情回应
+    can go on it."""
+    state = request.app.state
+    try:
+        group = await state.groups.group(group_id)
+    except GroupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from None
+    row = await state.store.message(message_id)
+    if row is None or row["channel_id"] != group["view"]:
+        raise HTTPException(status_code=404, detail="没有这条消息")
+    if not from_app(row["external_id"]) or row["recalled_at"] is not None:
+        raise HTTPException(status_code=409, detail="这条消息贴不了表情")
+    return [group_ref(bot, group_id) for bot, _ in await state.groups.members_of(group_id)], row
+
+
+@router.post("/{group_id}/messages/{message_id}/reactions")
+async def react(request: Request, group_id: int, message_id: int, body: Reaction) -> dict[str, Any]:
+    """表情回应 on a message of the group, in every companion's copy: they see it next time they talk."""
+    emoji = reaction_of(body.emoji)
+    refs, row = await _reactable(request, group_id, message_id)
+    state = request.app.state
+    name = await _your_name(state, [bot for bot, _ in await state.groups.members_of(group_id)])
+    await state.desk.react(refs, name, row["external_id"], emoji)
+    return {"ok": True}
+
+
+@router.delete("/{group_id}/messages/{message_id}/reactions")
+async def unreact(
+    request: Request, group_id: int, message_id: int, emoji: Annotated[str, Query(max_length=16)]
+) -> dict[str, Any]:
+    emoji = reaction_of(emoji)
+    refs, row = await _reactable(request, group_id, message_id)
+    await request.app.state.desk.react(refs, "", row["external_id"], emoji, added=False)
+    return {"ok": True}
+
+
+async def _your_name(state: Any, bots: list[BotConfig]) -> str:
+    """What the companions call you: the name you have in the first one's chat with you."""
+    chosen = await chosen_chats(state.db)
+    for bot in bots:
+        chat = chat_of(bot, chosen.get(bot.id))
+        if chat is not None:
+            return await state.desk.name_of(chat)
+    return DEFAULT_NAME
+
+
 async def _members(request: Request, group_id: int) -> tuple[dict[str, Any], list[tuple[BotConfig, int]]]:
     """The group and who is in it, when somebody there would answer."""
     state = request.app.state
@@ -234,14 +281,7 @@ async def say(request: Request, group_id: int, body: Words) -> dict[str, Any]:
         raise HTTPException(status_code=422, detail="说点什么吧")
     elif has_bad_chars(text, allow="\n\t"):
         raise HTTPException(status_code=422, detail="里面有不能发的控制字符")
-    # What the companions call you: the name you have in the first one's chat with you.
-    chosen = await chosen_chats(state.db)
-    name = DEFAULT_NAME
-    for bot, _ in members:
-        chat = chat_of(bot, chosen.get(bot.id))
-        if chat is not None:
-            name = await state.desk.name_of(chat)
-            break
+    name = await _your_name(state, [bot for bot, _ in members])
     media = state.desk_media
     pictures = list(dict.fromkeys(body.pictures))
     kept = {f.name: _title(f.title) for f in body.files}

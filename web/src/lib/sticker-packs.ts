@@ -49,6 +49,8 @@ export type BotPacks = {
   /** Her 专属表情包: the pack in use, then the other pictures that are hers alone. */
   own: Sticker[]
   has_avatar: boolean
+  /** 表情回应: how often she puts an emoji on what you say in the desk chat. */
+  reactions: 'off' | 'some' | 'often'
 }
 
 /** A sticker of the desk chat in a message: its picture and how it reads. */

@@ -6,7 +6,7 @@ import json
 import time
 from typing import Any
 
-from nest.core.events import ChannelInfo, ChannelRef, MessageEvent, RecallEvent
+from nest.core.events import ChannelInfo, ChannelRef, MessageEvent, ReactionEvent, RecallEvent
 from nest.storage.accounts import account_id
 from nest.storage.db import Database
 
@@ -14,6 +14,21 @@ MESSAGE_COLUMNS = (
     "id, channel_id, external_id, sender_id, sender_name, from_self, text, segments, mentions, "
     "reply_to, sent_at, received_at, source, recalled_at"
 )
+
+
+def grouped_reactions(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """表情回应 on one message as shown: one entry per emoji, in the order they were first put there, with
+    who put it (`names`, `ids`) and whether the channel's own account is one of them (`self`)."""
+    out: dict[str, dict[str, Any]] = {}
+    for row in sorted(rows, key=lambda r: (r["created_at"], r["id"])):
+        entry = out.setdefault(
+            row["emoji"], {"emoji": row["emoji"], "count": 0, "names": [], "ids": [], "self": False}
+        )
+        entry["count"] += 1
+        entry["names"].append(row["sender_name"])
+        entry["ids"].append(row["sender_id"])
+        entry["self"] = entry["self"] or bool(row["from_self"])
+    return list(out.values())
 
 
 def message_dict(row) -> dict[str, Any]:  # type: ignore[no-untyped-def]
@@ -126,6 +141,70 @@ class MessageStore:
             row = await cursor.fetchone()
             await cursor.close()
         return self._row(row) if row else None
+
+    async def react(self, event: ReactionEvent) -> dict[str, Any] | None:
+        """Put a 表情回应 on a message, or take it off. Returns what the message has now ({channel_id,
+        external_id, message_id, reactions}), or None when the message is not stored here or nothing
+        changed."""
+        channel = await self.channel_id(event.channel)
+        message = await self.db.fetchone(
+            "SELECT id FROM messages WHERE channel_id = ? AND external_id = ?", (channel, event.message_id)
+        )
+        if message is None:
+            return None
+        async with self.db.transaction() as conn:
+            if event.added:
+                cursor = await conn.execute(
+                    """INSERT OR IGNORE INTO reactions (channel_id, external_id, sender_id, sender_name,
+                            from_self, emoji, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        channel,
+                        event.message_id,
+                        event.sender_id,
+                        event.sender_name,
+                        int(event.from_self),
+                        event.emoji,
+                        event.timestamp,
+                    ),
+                )
+            else:
+                cursor = await conn.execute(
+                    """DELETE FROM reactions
+                       WHERE channel_id = ? AND external_id = ? AND sender_id = ? AND emoji = ?""",
+                    (channel, event.message_id, event.sender_id, event.emoji),
+                )
+            changed = cursor.rowcount
+            await cursor.close()
+        if not changed:
+            return None
+        found = await self.reactions(channel, [event.message_id])
+        return {
+            "channel_id": channel,
+            "external_id": event.message_id,
+            "message_id": message["id"],
+            "reactions": grouped_reactions(found.get(event.message_id, [])),
+        }
+
+    async def reactions(self, channel: int, external_ids: list[str]) -> dict[str, list[dict[str, Any]]]:
+        """The 表情回应 on these messages of a channel, oldest first: external id -> rows."""
+        out: dict[str, list[dict[str, Any]]] = {}
+        wanted = sorted({e for e in external_ids if e})
+        for start in range(0, len(wanted), 500):
+            part = wanted[start : start + 500]
+            rows = await self.db.fetchall(
+                f"""SELECT id, external_id, sender_id, sender_name, from_self, emoji, created_at
+                    FROM reactions WHERE channel_id = ? AND external_id IN ({",".join("?" * len(part))})
+                    ORDER BY created_at, id""",
+                (channel, *part),
+            )
+            for row in rows:
+                out.setdefault(row["external_id"], []).append(dict(row))
+        return out
+
+    async def with_reactions(self, channel: int, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """These messages of a channel, each with its 表情回应 (`reactions`: grouped_reactions)."""
+        found = await self.reactions(channel, [str(r["external_id"]) for r in rows])
+        return [r | {"reactions": grouped_reactions(found.get(r["external_id"], []))} for r in rows]
 
     async def name_channels(self, infos: list[ChannelInfo]) -> None:
         for info in infos:
@@ -309,6 +388,12 @@ class MessageStore:
             cursor = await conn.execute("DELETE FROM messages WHERE received_at < ?", (older_than,))
             deleted = cursor.rowcount
             await cursor.close()
+            if deleted:  # 表情回应 go with their message
+                await conn.execute(
+                    """DELETE FROM reactions WHERE NOT EXISTS (SELECT 1 FROM messages m
+                           WHERE m.channel_id = reactions.channel_id
+                             AND m.external_id = reactions.external_id)"""
+                )
         return deleted
 
 

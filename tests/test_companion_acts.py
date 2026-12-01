@@ -105,7 +105,7 @@ async def test_what_she_writes_into_her_records_is_a_draft(world: World) -> None
 async def test_she_draws_a_picture(world: World) -> None:  # noqa: F811
     chat = await claude_chat(world)
     assert (await ask(world, chat, ToolCall("draw_picture", {"idea": "一只猫"}))) == [
-        ("draw_picture", "没画：现在没有能画图的模型")
+        ("draw_picture", "没画：现在没有能画图的画法")
     ]
     provider = await painter(world)
     await world.http.put(f"/api/bots/{WHALE}/avatar/custom", content=AVATAR)

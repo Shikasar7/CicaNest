@@ -41,7 +41,7 @@ async def messages(
     store = request.app.state.store
     if not any(row["id"] == channel_id for row in await store.channels()):
         raise HTTPException(status_code=404, detail="没有这个群")
-    return await store.recent(channel_id, limit=limit, before=before)
+    return await store.with_reactions(channel_id, await store.recent(channel_id, limit=limit, before=before))
 
 
 @router.get("/events")

@@ -24,12 +24,13 @@ from nest.core.prompt import (
     after_drafting,
     clean_answer,
 )
+from nest.core.reactions import REACT_MARK
 from nest.llm.base import without_thought
 
 HOLD = 40  # characters before anything is shown
 EVERY = 0.12  # seconds between two looks at it
 MOST = 2000
-MARKS = (VOICE_MARK, STICKER_MARK, STICKER_WRITTEN, GROUP_MARK)
+MARKS = (VOICE_MARK, STICKER_MARK, STICKER_WRITTEN, GROUP_MARK, REACT_MARK)
 OPEN_END = re.compile(r"[\[【<][^\]】>\n]{0,160}$")  # a mark (or a tag) still being written
 
 

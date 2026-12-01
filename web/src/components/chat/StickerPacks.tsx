@@ -99,7 +99,12 @@ function SlotCard({ slot, onDone }: { slot: Slot; onDone: (message?: string) => 
       </div>
       <div className="grid aspect-square place-items-center overflow-hidden rounded-xl bg-muted/40">
         {slot.sticker_id !== null && !busy ? (
-          <img src={stickerImage(slot.sticker_id)} alt={slot.mood} className="size-full object-contain" />
+          <img
+            src={stickerImage(slot.sticker_id)}
+            alt={slot.mood}
+            title={slot.state === 'done' && slot.error ? slot.error : undefined}
+            className="size-full object-contain"
+          />
         ) : slot.state === 'drawing' ? (
           <span className="flex flex-col items-center gap-1.5 text-xs text-muted-foreground">
             <LoaderCircle className="size-5 animate-spin" />
@@ -280,7 +285,7 @@ function DrawEveryone({ onMessage }: { onMessage: (message: string) => void }) {
   return (
     <span className="flex flex-wrap items-center gap-2 text-xs">
       要画 {asking.count} 张（{asking.bots.map((b) => `${b.name} ${b.count}`).join('、')}），大约{' '}
-      {Math.max(1, Math.round(asking.count * MINUTES_PER_PICTURE))} 分钟，花能画图的模型的额度。
+      {Math.max(1, Math.round(asking.count * MINUTES_PER_PICTURE))} 分钟，花「画图」页给表情包选的画法的额度。
       <button
         type="button"
         onClick={() =>
@@ -386,7 +391,7 @@ function PackEditor({
     }
   }
   const cannot = !overview.can_draw
-    ? '没有能画图的模型：先在「模型」页加一个 Codex（ChatGPT 订阅）模型。'
+    ? '还没有能画图的画法：先在「画图」页设一种。'
     : !hasAvatar
       ? '她还没有头像：先在伙伴页给她设一张，nest 照着头像画。'
       : ''
@@ -439,7 +444,7 @@ function PackEditor({
         <div className="flex flex-wrap items-center gap-3 border-b bg-primary/5 px-5 py-2.5 text-sm">
           <span>
             要画 {count} 张，一张一张画，每张大约一分半钟，一共约 {Math.max(1, Math.round(count * MINUTES_PER_PICTURE))}{' '}
-            分钟，用的是「模型」页里能画图的模型（花它的额度）。开始吗？
+            分钟，用「画图」页给表情包选的画法（花它的额度）。开始吗？
           </span>
           <button
             type="button"
@@ -472,7 +477,24 @@ function PackEditor({
   )
 }
 
-export function StickerPacks({ initialBot, onClose }: { initialBot: string | null; onClose: () => void }) {
+/** 表情回应: how often she puts one on (nest.core.reactions.LEVELS). */
+const REACT_LEVELS = [
+  ['off', '不贴'],
+  ['some', '偶尔'],
+  ['often', '常贴'],
+] as const
+
+export function StickerPacks({
+  initialBot,
+  tabs,
+  onClose,
+}: {
+  initialBot: string | null
+  /** 「形象」's tabs (表情包 | 桌宠) in place of the title. */
+  tabs?: ReactNode
+  /** Left out on the console's 形象 page: no close button. */
+  onClose?: () => void
+}) {
   const { stickersVersion, botsVersion } = useLive()
   const overview = useLiveData<PacksOverview>('/api/sticker-packs', [stickersVersion, botsVersion])
   const [botId, setBotId] = useState<string | null>(initialBot)
@@ -507,16 +529,18 @@ export function StickerPacks({ initialBot, onClose }: { initialBot: string | nul
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex items-center gap-3 border-b px-5 py-3">
-        <h2 className="text-base font-semibold">表情包管理</h2>
+        {tabs ?? <h2 className="text-base font-semibold">表情包管理</h2>}
         {overview.data?.can_draw && <DrawEveryone onMessage={setMessage} />}
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="关闭"
-          className="ml-auto grid size-8 place-items-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground"
-        >
-          <X className="size-4" />
-        </button>
+        {onClose && (
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="关闭"
+            className="ml-auto grid size-8 place-items-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground"
+          >
+            <X className="size-4" />
+          </button>
+        )}
       </div>
       <div className="flex min-h-0 flex-1">
         <ul className="w-52 shrink-0 space-y-1 overflow-y-auto border-r bg-muted/30 p-2">
@@ -652,6 +676,31 @@ export function StickerPacks({ initialBot, onClose }: { initialBot: string | nul
               />
               {bot.name}在聊天里发表情包（平均四句最多一张，只在桌面聊天里，不发到平台上）
             </label>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b px-5 py-2 text-sm text-muted-foreground">
+              <span>{bot.name}给你的话贴表情</span>
+              <div role="radiogroup" aria-label={`${bot.name}给你的话贴表情`} className="flex rounded-full bg-muted p-0.5">
+                {REACT_LEVELS.map(([level, label]) => (
+                  <button
+                    key={level}
+                    type="button"
+                    role="radio"
+                    aria-checked={packs.reactions === level}
+                    onClick={() =>
+                      void run(() =>
+                        sendJson('PUT', `/api/sticker-packs/bots/${encodeURIComponent(bot.bot_id)}/reactions`, { level }),
+                      )
+                    }
+                    className={cn(
+                      'rounded-full px-3 py-0.5 text-xs transition-colors',
+                      packs.reactions === level ? 'bg-primary text-primary-foreground shadow-sm' : 'hover:text-foreground',
+                    )}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <span className="text-xs">像 👍、🤣 这样贴在你那句下面，有时只贴不说话；你也可以长按或悬停她的话给她贴</span>
+            </div>
             {message && (
               <p role="status" className="border-b bg-muted/50 px-5 py-2 text-sm">
                 {message}

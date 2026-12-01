@@ -377,9 +377,10 @@ class _Painter:
     def __init__(self, ready: bool = True) -> None:
         self.ready, self.busy, self.asked = ready, set(), []
 
-    def claim(self, bot: Any) -> str:
+    def claim(self, bot: Any, use: str = "picture") -> str:
+        assert use == "game"
         if not self.ready:
-            return "没画：现在没有能画图的模型"
+            return "没画：现在没有能画图的画法"
         self.busy.add(bot.id)
         return ""
 
@@ -440,7 +441,7 @@ async def test_she_draws_five_wrong_guesses_and_no_drawing_model(world: World) -
     await _ready(world)
     world.state.games.drawing = _Painter(ready=False)
     no = await world.http.post("/api/games", json={"bot_id": WHALE, "kind": "draw", "mode": "her"})
-    assert no.status_code == 409 and no.json()["detail"] == "现在没有能画图的模型"
+    assert no.status_code == 409 and no.json()["detail"] == "现在没有能画图的画法"
     world.state.games.drawing = _Painter()
     game = await _start(world, kind="draw", mode="her")
     await eventually(lambda: _painted(world))

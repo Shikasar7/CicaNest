@@ -1,4 +1,4 @@
-"""画图: a companion draws a picture for the user, with the model that can draw (Codex),
+"""画图: a companion draws a picture for the user, with the 画法 chosen for 「她画图」 (nest.core.painting),
 and shows it in their chat in the app. It takes about a minute, so it is drawn in the background: her answer
 does not wait for it. Every picture costs the subscription's quota: at most a few a day, one at a time.
 """
@@ -12,7 +12,8 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from nest.core.stickers import data_url, preview_png
+from nest.core.painting import PainterHub
+from nest.core.stickers import preview_png
 from nest.core.workspace import FOR_YOU, WorkspaceError
 from nest.llm.base import ProviderError
 from nest.llm.purpose import using
@@ -32,7 +33,7 @@ class Drawing:
 
     def __init__(
         self,
-        providers: Any,
+        painter: PainterHub,
         desk: Any,
         desk_media: Any,
         workspace: Any,
@@ -41,7 +42,7 @@ class Drawing:
         *,
         clock: Callable[[], float] = time.time,
     ) -> None:
-        self.providers = providers
+        self.painter = painter
         self.desk = desk
         self.desk_media = desk_media
         self.workspace = workspace
@@ -54,17 +55,22 @@ class Drawing:
 
     @property
     def ready(self) -> bool:
-        return self.providers.drawing() is not None
+        return self.painter.ready("picture")
+
+    @property
+    def can_play(self) -> bool:
+        """Whether she can draw for 你画我猜."""
+        return self.painter.ready("game")
 
     async def stop(self) -> None:
         for task in list(self._tasks):
             task.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)
 
-    def claim(self, bot: BotConfig) -> str:
+    def claim(self, bot: BotConfig, use: str = "picture") -> str:
         """Take one of her pictures for today and mark her busy; why not ('' when she may draw)."""
-        if not self.ready:
-            return "没画：现在没有能画图的模型"
+        if not self.painter.ready(use):
+            return "没画：现在没有能画图的画法"
         if bot.id in self._busy:
             return "上一张还没画完，画完再画下一张"
         day = dt.datetime.fromtimestamp(self._clock()).astimezone().strftime("%Y-%m-%d")
@@ -81,11 +87,11 @@ class Drawing:
     async def picture(self, prompt: str) -> bytes:
         """A picture for something else than her chat (小游戏's 她画你猜), after `claim`. Raises
         ProviderUnavailable or ProviderError."""
-        runtime = self.providers.drawing()
-        if runtime is None:
-            raise ProviderUnavailable("没有能画图的模型")
         with using("draw"):
-            return await runtime.draw(prompt, ())
+            drawn = await self.painter.draw(prompt, use="game")
+        if drawn.note:
+            log.info("你画我猜的图：%s", drawn.note)
+        return drawn.picture
 
     def start(self, bot: BotConfig, channel: BotChannel, idea: str, *, herself: bool) -> str:
         """Begin drawing; what she is told."""
@@ -113,17 +119,19 @@ class Drawing:
             self._busy.discard(bot.id)
 
     async def _make(self, bot: BotConfig, channel: BotChannel, idea: str, herself: bool) -> None:
-        runtime = self.providers.drawing()
-        if runtime is None:
-            raise ProviderUnavailable("没有能画图的模型")
         face = await self._avatar(bot.id) if herself else None
-        images = (data_url(await asyncio.to_thread(preview_png, face)),) if face else ()
+        references = (await asyncio.to_thread(preview_png, face),) if face else ()
         likeness = LIKENESS.format(name=bot.name) if face else ""
-        picture = await runtime.draw(PROMPT.format(idea=idea, likeness=likeness), images)
+        drawn = await self.painter.draw(
+            PROMPT.format(idea=idea, likeness=likeness), use="picture", references=references, bot_id=bot.id
+        )
+        picture = drawn.picture
         name = await asyncio.to_thread(self.desk_media.save_picture, picture)
         if name is None:
             raise ProviderError("模型给的不是认得的图片", retryable=False)
         await self.desk.show_picture(bot, channel, name, idea)
+        if drawn.note:
+            await self.desk.note(bot, channel, f"这张图：{drawn.note}")
         if self.workspace is not None:
             stamp = dt.datetime.fromtimestamp(self._clock()).astimezone().strftime("%m%d-%H%M%S")
             ending = name.rsplit(".", 1)[-1]

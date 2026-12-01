@@ -4,6 +4,7 @@ import {
   AudioLines,
   BookOpen,
   Brain,
+  Brush,
   ChartColumn,
   Cpu,
   House,
@@ -22,6 +23,7 @@ import {
   Puzzle,
   Radar,
   Server,
+  Shirt,
   Smile,
   SquareUserRound,
   Sun,
@@ -54,6 +56,8 @@ import { Plugins } from '@/pages/Plugins'
 import { Issues } from '@/pages/Issues'
 import { Slang } from '@/pages/Slang'
 import { Speech } from '@/pages/Speech'
+import { Painting } from '@/pages/Painting'
+import { LooksPage } from '@/pages/LooksPage'
 import { Stickers } from '@/pages/Stickers'
 import { System } from '@/pages/System'
 import { TasksPage } from '@/pages/Tasks'
@@ -79,8 +83,10 @@ const PAGES: PageDef[] = [
   { hash: '#/bots', label: '伙伴', Icon: SquareUserRound, Page: Bots, group: '伙伴' },
   { hash: '#/personas', label: '人设和语气', Icon: IdCard, Page: Character, group: '伙伴', aliases: ['#/tones'] },
   { hash: '#/memories', label: '记忆', Icon: Brain, Page: Memories, group: '伙伴' },
+  { hash: '#/looks', label: '形象', Icon: Shirt, Page: LooksPage, group: '伙伴' },
   { hash: '#/stickers', label: '表情包', Icon: Smile, Page: Stickers, group: '伙伴' },
   { hash: '#/speech', label: '语音', Icon: AudioLines, Page: Speech, group: '伙伴' },
+  { hash: '#/painting', label: '画图', Icon: Brush, Page: Painting, group: '伙伴' },
   { hash: '#/tasks', label: '任务', Icon: ListChecks, Page: TasksPage, group: '她们会做的' },
   { hash: '#/watches', label: '监控', Icon: Radar, Page: Watches, group: '她们会做的' },
   { hash: '#/knowledge', label: '资料库', Icon: Library, Page: Knowledge, group: '她们会做的' },
@@ -365,16 +371,16 @@ function Shell() {
           style={desktop?.captionSide === 'left' ? undefined : captionRoom(16)}
         >
           <h1 className="text-lg font-semibold tracking-tight">{page.label}</h1>
-          {page.hash === '#/chat' && (
-            <button
-              type="button"
-              onClick={openChatWindow}
-              className="ml-auto flex h-8 items-center gap-1.5 rounded-full border bg-card px-3.5 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-            >
-              <AppWindow className="size-4" />
-              在单独的窗口里聊
-            </button>
-          )}
+          {/* Every page: the chat window is one click away, the way the tray opens it. */}
+          <button
+            type="button"
+            onClick={openChatWindow}
+            title="在单独的窗口里聊"
+            className="ml-auto flex h-8 shrink-0 items-center gap-1.5 rounded-full border bg-card px-3.5 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          >
+            <AppWindow className="size-4" />
+            <span className="max-sm:hidden">{page.hash === '#/chat' ? '在单独的窗口里聊' : '聊天窗口'}</span>
+          </button>
         </header>
         <main className="flex-1 overflow-y-auto px-4 pb-10 md:px-8">
           <div className="mx-auto flex max-w-6xl flex-col gap-6">
