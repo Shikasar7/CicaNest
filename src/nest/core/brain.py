@@ -64,6 +64,7 @@ from nest.core.prompt import (
     fit_lines,
     parse_sorting,
     readable,
+    says_skip,
     speaker,
     split_sticker,
     split_voice,
@@ -561,7 +562,7 @@ class Brain:
         text = "" if completion is None or completion.cut else after_drafting(completion.text)[0]
         lines = [line.strip() for line in text.replace(END_MARK, "").splitlines() if line.strip()]
         line = "\n".join(lines[:OPENER_LINES])[:OPENER_CHARS].strip().strip('「」"')
-        if not line or line.upper().startswith("SKIP"):
+        if not line or says_skip(line):
             if invited is not None and games is not None:
                 await games.drop(channel.channel_id)
             return None

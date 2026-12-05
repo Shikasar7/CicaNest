@@ -100,7 +100,7 @@ function SlotCard({ slot, onDone }: { slot: Slot; onDone: (message?: string) => 
       <div className="grid aspect-square place-items-center overflow-hidden rounded-xl bg-muted/40">
         {slot.sticker_id !== null && !busy ? (
           <img
-            src={stickerImage(slot.sticker_id)}
+            src={stickerImage(slot.sticker_id, slot.sticker_sha)}
             alt={slot.mood}
             title={slot.state === 'done' && slot.error ? slot.error : undefined}
             className="size-full object-contain"
@@ -238,7 +238,7 @@ function OwnStickers({
               title={s.description || s.tags.join('、')}
               className="grid aspect-square place-items-center overflow-hidden rounded-xl bg-card p-1 shadow-sm [contain:layout_paint]"
             >
-              <img src={stickerImage(s.id)} alt={s.tags[0] ?? '表情'} loading="lazy" decoding="async" className="max-h-full max-w-full object-contain" />
+              <img src={stickerImage(s.id, s.sha256)} alt={s.tags[0] ?? '表情'} loading="lazy" decoding="async" className="max-h-full max-w-full object-contain" />
             </span>
           ))}
         </div>

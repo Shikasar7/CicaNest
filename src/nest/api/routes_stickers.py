@@ -25,7 +25,10 @@ StickerId = Annotated[int, Path(ge=1, le=2**63 - 1)]
 DESCRIPTION_LIMIT = 60
 TAG_LIMIT = 8
 IDEA_LIMIT = 200
-CACHE = "private, max-age=31536000, immutable"  # the console asks for …/image?v=<sha256>
+# An id can be used again (the newest picture removed, another added), so a picture is kept for good only when
+# it was asked for with its sha256 (…/image?v=<first 12>); otherwise the browser checks with us each time.
+CACHE = "private, max-age=31536000, immutable"
+REVALIDATE = "private, no-cache"
 NOT_FOUND = "没有这张表情"
 
 
@@ -171,11 +174,19 @@ async def sticker_image(request: Request, sticker_id: StickerId) -> Response:
     sticker = await keeper.store.get(sticker_id)
     if sticker is None:
         raise HTTPException(status_code=404, detail=NOT_FOUND)
+    sha = str(sticker["sha256"])
+    asked = request.query_params.get("v", "")
+    headers = {
+        "cache-control": CACHE if len(asked) >= 8 and sha.startswith(asked) else REVALIDATE,
+        "etag": f'"{sha}"',
+    }
+    if headers["etag"] in request.headers.get("if-none-match", ""):
+        return Response(status_code=304, headers=headers)
     try:
         data = await keeper.read(sticker)
     except OSError:
         raise HTTPException(status_code=404, detail="这张表情的图片文件不见了") from None
-    return Response(data, media_type=sticker["content_type"], headers={"cache-control": CACHE})
+    return Response(data, media_type=sticker["content_type"], headers=headers)
 
 
 @router.patch("/stickers/settings")

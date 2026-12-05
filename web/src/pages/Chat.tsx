@@ -369,8 +369,8 @@ const Bubble = memo(function Bubble({
             {words}
           </p>
         )}
-        {own && <Voice botId={botId} message={message} />}
         <ReactionChips reactions={reactions} onToggle={toggle} right={!hers} />
+        {own && <Voice botId={botId} message={message} />}
         {!typedHere(message) && <span className="px-2 pt-0.5 text-[11px] text-muted-foreground">来自平台</span>}
       </div>
       {/* Beside the bubble, not under it: a few short messages in a row stay close together. */}

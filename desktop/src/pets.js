@@ -6,7 +6,7 @@
 // per screen that has a pet (a pet lives on one screen then; 「搬到另一块屏」 in her menu): see overlayAreas. The
 // pets are drawn in it by pet/pet.js. It floats over other windows unless
 // 「总在最前」 is turned off (tray or a pet's right-click menu; kept in pets.json as onTop). The window ignores the mouse except over a pet or its bubble (the page says which, as the
-// pointer moves), so everything underneath stays clickable.
+// page asks where the mouse is, see pet/pointer.js), so everything underneath stays clickable.
 //
 // A companion gets a pet when a sprite pack named after her is in the pets folder (<profile>\pets\<name>\
 // pet.json, made by scripts/pet/make_pack.py; lines.json beside it for her little lines), and she is not
@@ -702,7 +702,7 @@ class Pets {
     })
     overlay.win = win
     this.applyOnTop(win)
-    win.setIgnoreMouseEvents(true, { forward: true })
+    win.setIgnoreMouseEvents(true) // not forwarded: see pet/pointer.js
     win.webContents.on('will-navigate', (event) => event.preventDefault())
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
     win.webContents.on('did-finish-load', () => {
@@ -841,7 +841,7 @@ class Pets {
         return fn(from, ...args)
       })
     on('pet:interactive', (from, yes) => {
-      from.win.setIgnoreMouseEvents(!yes, { forward: true })
+      from.win.setIgnoreMouseEvents(!yes)
       return true
     })
     on('pet:pointer', (from) => {

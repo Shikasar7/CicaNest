@@ -33,7 +33,7 @@ from nest.core import sketch, soup
 from nest.core.board_rules import PASS, RULES, Rules, to_move
 from nest.core.desk import chat_of, chosen_chats, sticker_segment
 from nest.core.events import Segment
-from nest.core.prompt import clock_label, speaker, split_sticker
+from nest.core.prompt import clock_label, says_skip, speaker, split_sticker
 from nest.core.stickers import data_url, preview_png
 from nest.llm.base import ChatMessage, ProviderError
 from nest.llm.purpose import for_purpose
@@ -155,7 +155,7 @@ NO_EYES = "她现在看不了图：先在控制台「表情包」里选一个识
 
 def _line(text: str) -> str:
     words = " ".join(text.split()).strip().strip("「」\"'")
-    return "" if not words or words.upper().startswith("SKIP") else words[:LINE_MAX]
+    return "" if not words or says_skip(words) else words[:LINE_MAX]
 
 
 def record_line(record: dict[str, int], kind: str = "gomoku") -> str:
@@ -827,7 +827,7 @@ class GameKeeper:
         self, bot: BotConfig, game_id: int, text: str, *, guess: bool = False
     ) -> tuple[dict[str, Any] | None, str]:
         """A yes-or-no question about the 海龟汤 (or, `guess`, what the user thinks the 汤底 is)."""
-        text = " ".join(text.split())[: soup.QUESTION_MAX]
+        text = " ".join(text.split())[: soup.GUESS_MAX if guess else soup.QUESTION_MAX]
         if not text:
             return None, "问点什么吧"
         async with self._lock(game_id):

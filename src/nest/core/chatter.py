@@ -26,7 +26,7 @@ from typing import Any
 from nest.core.desk import APP, PROACTIVE, chat_of, chosen_chats, unanswered
 from nest.core.events import Segment
 from nest.core.initiative import quiet_now
-from nest.core.prompt import speaker
+from nest.core.prompt import says_skip, speaker
 from nest.core.reminders import now_label, one_line
 from nest.llm.base import ChatMessage, ProviderError
 from nest.llm.purpose import for_purpose
@@ -161,6 +161,6 @@ class ChatterKeeper:
             log.info("%s 想主动说话，模型没回（%s）", bot.name, exc)
             return ""
         line = "" if completion.cut else one_line(completion.text)
-        if not line or line.upper().startswith("SKIP"):
+        if not line or says_skip(line):
             return ""
         return line[:MAX_CHARS]

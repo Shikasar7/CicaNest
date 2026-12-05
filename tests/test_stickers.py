@@ -673,6 +673,16 @@ async def test_api_lists_edits_keeps_and_deletes_stickers(api_world: ApiWorld) -
     assert {g["key"]: g["collect"] for g in listing["groups"]} == {"qq:group:42": False, "qq:group:77": False}
     image = await http.get(f"/api/stickers/{sticker['id']}/image")
     assert image.status_code == 200 and image.headers["content-type"] == "image/png"
+    # An id can be used again by another picture: kept for good only when asked for by its sha256.
+    assert image.headers["cache-control"] == "private, no-cache" and image.headers["etag"] == f'"{"a" * 64}"'
+    again = await http.get(
+        f"/api/stickers/{sticker['id']}/image", headers={"if-none-match": image.headers["etag"]}
+    )
+    assert again.status_code == 304 and not again.content
+    versioned = await http.get(f"/api/stickers/{sticker['id']}/image?v={'a' * 12}")
+    assert "immutable" in versioned.headers["cache-control"]
+    stale = await http.get(f"/api/stickers/{sticker['id']}/image?v={'b' * 12}")
+    assert stale.status_code == 200 and stale.headers["cache-control"] == "private, no-cache"
 
     response = await http.patch(
         f"/api/stickers/{sticker['id']}",

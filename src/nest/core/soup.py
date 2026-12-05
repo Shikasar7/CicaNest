@@ -22,6 +22,7 @@ LEVELS = {"easy": "简单：关键点少，问十来个问题就能猜到", "nor
 LEVEL_NAMES = {"easy": "简单", "normal": "普通", "hard": "烧脑"}
 ANSWERS = ("是", "不是", "无关", "是也不是")
 QUESTION_MAX = 200
+GUESS_MAX = 1000  # a whole 汤底 told in your own words
 QUESTIONS_MOST = 80
 COOK_TOKENS = 1500
 JUDGE_TOKENS = 400

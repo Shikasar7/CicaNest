@@ -8,6 +8,11 @@ import type { GameView, SoupFlavor, SoupQuestion } from '@/lib/api'
 import { stickerImage } from '@/lib/sticker-packs'
 import { cn } from '@/lib/utils'
 
+// The same limits as the server (nest.core.soup): a yes-or-no question is short; a guess at the 汤底 can be
+// the whole story.
+const QUESTION_MAX = 200
+const GUESS_MAX = 1000
+
 /** 海龟汤: her puzzle on a card at the top, then your questions and her answers (是 / 不是 / 无关 / 是也不是, with
  * a word of her own and sometimes a 表情包), the hints she gave, and once it is over the 汤底. */
 
@@ -186,8 +191,8 @@ export function SoupInput({
     }
     setSending(false)
   }
-  const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault()
       void send()
     }
@@ -205,14 +210,20 @@ export function SoupInput({
           onChange={setMode}
           label="问问题还是猜汤底"
         />
-        <span className="truncate text-xs text-muted-foreground">问了 {game.soup?.questions.length ?? 0} 个</span>
+        <span className="truncate text-xs text-muted-foreground tabular-nums">
+          {mode === 'guess' && draft.length > GUESS_MAX - 200
+            ? `还能写 ${GUESS_MAX - draft.length} 字`
+            : `问了 ${game.soup?.questions.length ?? 0} 个`}
+        </span>
       </div>
-      <div className="flex items-center gap-1 rounded-full border bg-card p-1 shadow-sm focus-within:ring-2 focus-within:ring-ring">
-        <input
+      <div className="flex items-end gap-1 rounded-[22px] border bg-card p-1 shadow-sm focus-within:ring-2 focus-within:ring-ring">
+        {/* Grows with what you write: a guess at the 汤底 can be a whole story (up to GUESS_MAX). */}
+        <textarea
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={onKeyDown}
-          maxLength={200}
+          rows={1}
+          maxLength={mode === 'guess' ? GUESS_MAX : QUESTION_MAX}
           disabled={!ready}
           placeholder={
             game.soup?.preparing
@@ -224,7 +235,7 @@ export function SoupInput({
                   : '问一个是不是的问题，比如「他认识那个人吗？」'
           }
           aria-label={mode === 'guess' ? '猜汤底' : '问问题'}
-          className="h-9 min-w-0 flex-1 bg-transparent px-3 text-base outline-none placeholder:text-muted-foreground sm:text-sm"
+          className="field-sizing-content max-h-40 min-h-9 min-w-0 flex-1 resize-none bg-transparent px-3 py-2 text-base leading-5 outline-none placeholder:text-muted-foreground sm:text-sm"
         />
         <button
           type="button"

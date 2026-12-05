@@ -4,6 +4,7 @@ import { BotGlyph } from '@/components/BotGlyph'
 import type { Decision } from '@/lib/api'
 import { formatTime } from '@/lib/format'
 import { botLook } from '@/lib/persona'
+import { stickerImage } from '@/lib/sticker-packs'
 import { cn } from '@/lib/utils'
 
 const OUTCOME: Record<Decision['outcome'], string> = {
@@ -65,7 +66,7 @@ export function DecisionCard({ decision }: { decision: Decision }) {
           {decision.sticker_id && decision.sticker_state && (
             <div className="mt-1.5 flex items-end gap-2">
               <img
-                src={`/api/stickers/${decision.sticker_id}/image`}
+                src={stickerImage(decision.sticker_id)}
                 alt="表情包"
                 loading="lazy"
                 className={cn(

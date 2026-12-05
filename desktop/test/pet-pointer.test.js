@@ -5,16 +5,17 @@ const assert = require('node:assert/strict')
 
 const { Pointer, ASK_MS, REST_MS } = require('../src/pet/pointer')
 
-test('a mouse not heard of for a while is asked for, once a second and only while it is here', () => {
+test('where the mouse is is asked for about 30 times a second, also while it is elsewhere', () => {
   const pointer = new Pointer()
-  assert.equal(pointer.shouldAsk(99_999), false) // not over the overlay
-  pointer.at(10, 20, 100_000)
+  assert.ok(ASK_MS <= 50)
+  assert.equal(pointer.shouldAsk(99_999), true) // not over the overlay: asked all the same (no moves are heard)
+  pointer.at(10, 20, 100_000) // a move heard (the mouse on a pet): no need to ask
   assert.equal(pointer.shouldAsk(100_000 + ASK_MS - 1), false)
   assert.equal(pointer.shouldAsk(100_000 + ASK_MS), true)
   assert.equal(pointer.shouldAsk(100_000 + ASK_MS + 1), false)
   assert.equal(pointer.shouldAsk(100_000 + ASK_MS * 2), true)
   pointer.at(-1, -1, 103_000)
-  assert.equal(pointer.shouldAsk(200_000), false)
+  assert.equal(pointer.shouldAsk(103_000 + ASK_MS), true)
 })
 
 test('a mouse that does not move rests; the same place told again is no move', () => {

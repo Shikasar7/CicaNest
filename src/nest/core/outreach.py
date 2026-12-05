@@ -43,7 +43,7 @@ from nest.core.games import split_invite
 from nest.core.groups import GroupError
 from nest.core.initiative import DAY_STARTS, into_day, quiet_now
 from nest.core.life import BEDROOM, block_at, today_key
-from nest.core.prompt import clock_label, speaker
+from nest.core.prompt import clock_label, says_skip, speaker
 from nest.llm.base import ChatMessage, ProviderError
 from nest.llm.purpose import for_purpose
 from nest.llm.runtime import ProviderUnavailable
@@ -138,7 +138,7 @@ def games_hint(rows: list[dict[str, Any]]) -> str:
 def _line(text: str) -> str:
     """Her message as it goes out: words only, no SKIP, no quotes around it."""
     words = " ".join(text.split()).strip().strip("「」\"'")
-    return "" if not words or words.upper().startswith("SKIP") else words[:MAX_CHARS]
+    return "" if not words or says_skip(words) else words[:MAX_CHARS]
 
 
 class OutreachKeeper:

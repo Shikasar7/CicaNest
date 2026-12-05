@@ -27,7 +27,7 @@ function Tile({ sticker, starred, onPick, onStar }: {
         title={sticker.description || sticker.tags.join('、') || '表情'}
         className="grid aspect-square w-full place-items-center overflow-hidden rounded-xl bg-muted/40 p-1 transition-transform hover:scale-105 hover:bg-muted active:scale-95"
       >
-        <img src={stickerImage(sticker.id)} alt={sticker.tags[0] ?? '表情'} loading="lazy" className="max-h-full max-w-full object-contain" />
+        <img src={stickerImage(sticker.id, sticker.sha256)} alt={sticker.tags[0] ?? '表情'} loading="lazy" className="max-h-full max-w-full object-contain" />
       </button>
       <button
         type="button"

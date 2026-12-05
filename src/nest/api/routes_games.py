@@ -11,6 +11,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from nest.api.auth import require_token
+from nest.core import soup
 from nest.storage.bots import BotConfig
 
 router = APIRouter(prefix="/api/games", dependencies=[Depends(require_token)])
@@ -44,7 +45,8 @@ class Question(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     bot_id: str
-    text: Annotated[str, Field(min_length=1, max_length=200)]
+    # A question is cut to soup.QUESTION_MAX; a guess at the 汤底 may be longer.
+    text: Annotated[str, Field(min_length=1, max_length=soup.GUESS_MAX)]
     guess: bool = False  # what the user thinks the 汤底 is, not a yes-or-no question
 
 

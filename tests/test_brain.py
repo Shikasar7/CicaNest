@@ -13,7 +13,7 @@ import pytest
 from nest.core.brain import Brain, Draft, Policy, _opening
 from nest.core.broadcast import Broadcaster
 from nest.core.events import CaughtUp, ChannelRef, MessageEvent, Segment
-from nest.core.prompt import MISSED_NOTE, after_drafting, build_prompt, clean_reply
+from nest.core.prompt import MISSED_NOTE, after_drafting, build_prompt, clean_reply, says_skip
 from nest.llm.base import ProviderError
 from nest.llm.runtime import ProviderRegistry, ProviderRuntime
 from nest.storage.accounts import upsert_account
@@ -154,10 +154,18 @@ def test_a_reply_drafted_in_the_open_is_only_what_follows_its_last_output_line()
     assert after_drafting(DRAFTED) == ("……谢谢，能帮上忙就好\n阿月那边先留好记录再催", True)
     assert after_drafting("想了想。\n最终回复：好呀") == ("好呀", True)
     assert after_drafting("thinking...\nOutput:\nhi") == ("hi", True)
+    assert after_drafting("🫧思考了一下，输出：\n今晚怎么没动静呀") == ("今晚怎么没动静呀", True)
     # Not markers: an answer about code, a plain reply.
     assert after_drafting("输入：1 2\n输出：3") == ("输入：1 2\n输出：3", False)
     assert after_drafting("运行后输出：\nhello") == ("运行后输出：\nhello", False)
+    assert after_drafting("我想了想，输出：3") == ("我想了想，输出：3", False)
     assert after_drafting("在呢在呢") == ("在呢在呢", False)
+
+
+def test_skip_is_seen_after_an_emoji_in_front() -> None:
+    assert says_skip("SKIP") and says_skip("🫧SKIP") and says_skip("（skip）")
+    assert not says_skip("🫧都八点多啦")
+    assert not says_skip("")
 
 
 async def test_a_drafted_reply_sends_only_the_final_words(world: World) -> None:

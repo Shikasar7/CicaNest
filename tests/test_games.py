@@ -254,12 +254,18 @@ async def test_soup_she_makes_a_puzzle_and_answers_questions_without_telling(wor
     # While it goes on, her answers in the chat know the puzzle (and keep the 汤底 to herself).
     assert "汤底只有你知道" in await world.state.games.hint(WHALE)
 
+    # A question stays short; a guess at the 汤底 may be told in full (up to 1000 characters).
+    too_long = await world.http.post(
+        f"/api/games/{game['id']}/ask", json={"bot_id": WHALE, "text": "长" * 1001, "guess": True}
+    )
+    assert too_long.status_code == 422
     model(world).queue('{"solved": true, "close": true, "line": "猜中啦！"}')
+    story = "室友搬走了，杯底留了字。" + "她每天只喝半杯，留半杯给室友，" * 30
     await world.http.post(
-        f"/api/games/{game['id']}/ask",
-        json={"bot_id": WHALE, "text": "室友搬走了，杯底留了字", "guess": True},
+        f"/api/games/{game['id']}/ask", json={"bot_id": WHALE, "text": story, "guess": True}
     )
     done = await eventually(lambda: _answered_soup(world, 2))
+    assert done["soup"]["questions"][-1]["q"] == story  # all of it, not cut at a question's 200
     assert done["status"] == "won" and done["record"] == {"won": 1, "lost": 0, "draw": 0}
     assert "杯底写着再见" in done["soup"]["bottom"] and done["soup"]["keys"][0] == "和室友分着喝"
     assert "对方猜中了汤底" in await world.state.games.hint(WHALE)

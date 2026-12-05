@@ -28,8 +28,8 @@ def test_the_mark_in_her_reply() -> None:
 
 def test_how_she_is_told() -> None:
     assert hint("off") == ""
-    assert "[回应:👍]" in hint("some") and "偶尔" in hint("some") and all(e in hint("some") for e in EMOJIS)
-    assert "喜欢" in hint("often")
+    assert "[回应:👍]" in hint("some") and "好哦" in hint("some") and all(e in hint("some") for e in EMOJIS)
+    assert "三四条" in hint("some") and "喜欢" in hint("often") and "大多数时候" in hint("often")
     on = [
         {"emoji": "👍", "from_self": True, "sender_name": "阿鲸"},
         {"emoji": "👍", "from_self": False, "sender_name": "小明"},

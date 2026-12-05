@@ -5,8 +5,9 @@ import type { Reaction } from '@/lib/api'
 import { REACTION_EMOJIS, YOU } from '@/lib/reactions'
 import { cn } from '@/lib/utils'
 
-/** The 表情回应 under a bubble: one chip per emoji with how many. Yours is outlined; a chip on a message you
- * can react to puts yours on or takes it off. One that comes while you look pops in. */
+/** The 表情回应 on a bubble: small round badges over its bottom edge, one per emoji with how many (as chat apps
+ * show them). Yours is outlined; a badge on a message you can react to puts yours on or takes it off. One that
+ * comes while you look pops in. */
 export function ReactionChips({
   reactions,
   onToggle,
@@ -19,7 +20,8 @@ export function ReactionChips({
   const [before] = useState(() => new Set(reactions.map((r) => r.emoji)))
   if (!reactions.length) return null
   return (
-    <div className={cn('mt-1 flex flex-wrap gap-1', right && 'justify-end')}>
+    // `relative` without a z-index: over its own bubble (it comes after it), under the chat header and its menus.
+    <div className={cn('relative -mt-2.5 flex flex-wrap gap-1 px-3', right && 'justify-end')}>
       {reactions.map((r) => {
         const mine = r.ids.includes(YOU)
         const who = `${r.names.join('、')} 贴了 ${r.emoji}`
@@ -33,7 +35,7 @@ export function ReactionChips({
             aria-label={who}
             aria-pressed={mine}
             className={cn(
-              'flex items-center gap-1 rounded-full border bg-card px-2 py-0.5 text-[15px] leading-5 shadow-sm transition-colors disabled:cursor-default',
+              'flex h-7 min-w-7 items-center justify-center gap-0.5 rounded-full border bg-card px-1.5 text-[15px] leading-none shadow-sm ring-2 ring-surface transition-colors disabled:cursor-default',
               mine ? 'border-primary/60 bg-primary/10' : 'enabled:hover:border-primary/40',
               !before.has(r.emoji) &&
                 'animate-in fade-in zoom-in-50 duration-300 ease-[cubic-bezier(.34,1.56,.64,1)] motion-reduce:animate-none',

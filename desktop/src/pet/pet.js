@@ -1129,7 +1129,7 @@ function hover(x, y) {
   }
 }
 
-// The window lets the mouse through but still reports where it is (forwarded moves).
+// Moves are heard only while the window takes the mouse (on a pet); elsewhere tick() asks where it is.
 window.addEventListener('mousemove', (e) => hover(e.clientX, e.clientY))
 window.addEventListener('mouseleave', () => hover(-1, -1))
 window.addEventListener('resize', () => pets.forEach((pet) => pet.clamp()))
@@ -1166,7 +1166,7 @@ function tick(t) {
     pet.draw(t)
   }
   window.petSocial.look(t, [...pets.values()])
-  // A pet that walked under a still pointer takes the mouse too.
+  // Where the mouse is, while the window lets it through (and a pet that walked under a still pointer takes it).
   if (pointer.shouldAsk(t) && ![...pets.values()].some((pet) => pet.mode === 'drag')) {
     bridge.pointer().then(
       (place) => place && hover(place.x, place.y),

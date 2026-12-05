@@ -2,7 +2,11 @@
 
 import type { Sticker } from '@/lib/api'
 
-export const stickerImage = (id: number) => `/api/stickers/${id}/image`
+/** A sticker's picture. With its sha256 the browser keeps it for good; without, it checks with nest each time
+ * (an id can be used again by another picture). `v=0` also leaves behind pictures kept by id alone, as an older
+ * nest let browsers do. */
+export const stickerImage = (id: number, sha?: string | null) =>
+  `/api/stickers/${id}/image?v=${sha ? sha.slice(0, 12) : '0'}`
 
 export type SlotState = 'empty' | 'queued' | 'drawing' | 'done' | 'failed'
 
@@ -12,6 +16,8 @@ export type Slot = {
   position: number
   mood: string
   sticker_id: number | null
+  /** The picture's sha256. Absent on an older nest. */
+  sticker_sha?: string | null
   state: SlotState
   error: string
   /** 「全部重画」 leaves it. Absent on an older nest. */

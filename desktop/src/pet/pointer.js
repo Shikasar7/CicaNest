@@ -1,12 +1,13 @@
 'use strict'
 
-// Where the mouse is, for the 桌宠 overlay. The page only hears of moves: a game that takes the mouse, or a window
-// that comes in front, can end them while the last one was on a pet, and she would go on peeking out for a mouse
-// that is long gone. So a place not heard of for a while is asked for again, and a mouse that has not moved for
-// long holds no one out.
+// Where the mouse is, for the 桌宠 overlay. The overlay lets the mouse through without hearing of its moves: a
+// window that is told of moves it lets through sets the cursor too, and over nest's other windows (they share its
+// thread) Windows then shows the cursor flickering between its arrow and theirs (the I-beam over text). So the
+// page asks where the mouse is about 30 times a second, and hears of the moves only while the mouse is on a pet
+// (the window takes the mouse then). A mouse that has not moved for long holds no one out.
 
 ;(function (root) {
-  const ASK_MS = 1000 // not heard of for this long: ask where it really is
+  const ASK_MS = 33 // not heard of for this long: ask where it is
   const REST_MS = 15_000 // unmoved for this long: not looking at her any more
 
   class Pointer {
@@ -31,9 +32,9 @@
       return moved
     }
 
-    /** Time to ask where the mouse really is (at most once in ASK_MS). */
+    /** Time to ask where the mouse is (at most once in ASK_MS; not while a move was just heard). */
     shouldAsk(t) {
-      if (!this.here || t - this.heardAt < ASK_MS) return false
+      if (t - this.heardAt < ASK_MS) return false
       this.heardAt = t
       return true
     }

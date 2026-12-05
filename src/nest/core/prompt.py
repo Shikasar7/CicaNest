@@ -661,13 +661,23 @@ SOURCE_LINE = re.compile(r"\s*(?:来源|出处)[:：].*$")
 # A model that drafts in the open (Claude now and then: its judgment, the persona's rules, a draft, then
 # 「输出：」 and what it means to send) marks what it means to send with a line of its own. A marker line is
 # only the word and a colon, so 「输出：3」 in an answer about code is not one; 「最终输出：……」 may carry the
-# words on the same line.
+# words on the same line. The word may come after an emoji or a few words and a comma
+# (「🫧思考了一下，输出：」).
 DRAFT_MARK = re.compile(
-    r"^\s*(?:(?:最终|最后)的?)?(?:输出|回复|回答|要发的话|发送的?内容)(?:如下)?\s*[:：]\s*$"
+    r"^\s*(?:[^\w\s]{1,3}\s*)?(?:[^，,：:\n]{1,10}[，,]\s*)?"
+    r"(?:(?:最终|最后)的?)?(?:输出|回复|回答|要发的话|发送的?内容)(?:如下)?\s*[:：]\s*$"
     r"|^\s*(?:最终|最后)的?(?:输出|回复|回答)\s*[:：]\s*(?P<rest>\S.*)$"
     r"|^\s*(?:final\s+)?(?:output|reply|answer)\s*:\s*$",
     re.IGNORECASE,
 )
+
+
+SKIP_LEAD = re.compile(r"^[^\w]+")
+
+
+def says_skip(text: str) -> bool:
+    """The model chose to say nothing: SKIP, also after an emoji or a mark it put in front (「🫧SKIP」)."""
+    return SKIP_LEAD.sub("", text or "").upper().startswith("SKIP")
 
 
 def after_drafting(raw: str) -> tuple[str, bool]:

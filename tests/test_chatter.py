@@ -53,7 +53,17 @@ async def test_she_may_not_want_to(world: World) -> None:  # noqa: F811
     bot_id, chat = await companion(world)
     model(world).queue("SKIP")
     assert await keeper(world).maybe(bot_id) == {"said": False, "reason": "她这次没想说话"}
+    model(world).queue("🫧SKIP")  # an emoji in front is still SKIP
+    assert await keeper(world).maybe(bot_id) == {"said": False, "reason": "她这次没想说话"}
     assert await lines(world, chat) == []
+
+
+async def test_a_line_drafted_in_the_open_sends_only_what_follows(world: World) -> None:  # noqa: F811
+    bot_id, chat = await companion(world)
+    model(world).queue("🫧思考了一下，输出：\n今晚怎么一点动静都没有呀")
+    assert (await keeper(world).maybe(bot_id))["said"]
+    (row,) = await eventually(lambda: _n(world, chat, 1))
+    assert row["text"] == "今晚怎么一点动静都没有呀"
 
 
 async def test_ignored_three_times_she_stops_for_the_day(world: World) -> None:  # noqa: F811

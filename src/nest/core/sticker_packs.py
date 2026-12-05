@@ -146,7 +146,11 @@ class PackKeeper:
         if packs:
             marks = ",".join("?" * len(packs))
             for row in await self.db.fetchall(
-                f"SELECT * FROM sticker_slots WHERE pack_id IN ({marks}) ORDER BY position, id",
+                # sticker_sha: the picture's sha256, so the console asks for this picture and not another
+                # that once had the same id.
+                f"""SELECT s.*, k.sha256 AS sticker_sha FROM sticker_slots s
+                    LEFT JOIN stickers k ON k.id = s.sticker_id
+                    WHERE s.pack_id IN ({marks}) ORDER BY s.position, s.id""",
                 [p["id"] for p in packs],
             ):
                 slots[row["pack_id"]].append(dict(row))
