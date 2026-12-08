@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import {
   AlarmClock,
   ArrowDown,
@@ -29,6 +29,7 @@ import {
 } from 'lucide-react'
 
 import { BotGlyph } from '@/components/BotGlyph'
+import { EditWords, MessageMenu, TopicLine, type ContextChange } from '@/components/chat/ContextMenu'
 import { ChatSettings } from '@/components/chat/ChatSettings'
 import { Files } from '@/components/chat/Files'
 import { GameRoom } from '@/components/chat/GameRoom'
@@ -49,7 +50,15 @@ import { StickerPicker } from '@/components/chat/StickerPicker'
 import { TakeBack } from '@/components/chat/TakeBack'
 import { UnreadBadge, useUnreadCounting } from '@/components/chat/Unread'
 import { STATUS_LABEL, Tasks, useTasks } from '@/components/chat/Tasks'
-import { getJson, sendBlob, sendJson, type BotMode, type Message } from '@/lib/api'
+import {
+  getJson,
+  sendBlob,
+  sendJson,
+  type BotMode,
+  type ContextView,
+  type Message,
+  type MessageEdited,
+} from '@/lib/api'
 import { rowsOf, shortTime, timeLine } from '@/lib/chat-time'
 import { bubbles } from '@/lib/desk-stream'
 import { inviteOf, useGame, type Invite } from '@/lib/games'
@@ -57,6 +66,7 @@ import { groupLine, type DeskGroup } from '@/lib/groups'
 import type { LifeView } from '@/lib/life'
 import { useLiveData } from '@/lib/live-data'
 import { chatView, desktop } from '@/lib/desktop'
+import { caughtUp } from '@/lib/catch-up'
 import { useBots, useLive, useSubscribe } from '@/lib/live'
 import {
   canRecord,
@@ -117,6 +127,13 @@ const typedHere = (m: Message) => m.external_id.startsWith('app:')
 const answeredHere = (m: Message) => m.from_self && /^app:[0-9a-f]+$/.test(m.external_id)
 /** Taken back here: yours leaves a grey line; hers (said another way) leaves nothing. */
 const takenBack = (m: Message) => Boolean(m.recalled_at) && typedHere(m)
+/** 上下文管理 from the chat window: each answers what went wrong, '' when it went through. */
+type Manage = {
+  edit: (message: Message, change: ContextChange) => Promise<string>
+  /** 新话题 from this message on (null: she reads all of it again). */
+  topic: (message: Message | null) => Promise<string>
+}
+const failed = (e: unknown) => (e as Error).message || '没改成'
 const FOUND_MS = 2500 // how long a message found by 搜索 stays lit
 
 function cannotTalk(bot: DeskBot): string {
@@ -236,6 +253,8 @@ const Bubble = memo(function Bubble({
   again,
   play,
   react,
+  manage,
+  topicHere,
 }: {
   message: Message
   botId: string
@@ -253,9 +272,18 @@ const Bubble = memo(function Bubble({
   again: ((message: Message) => Promise<void>) | null
   /** 表情回应: put an emoji on a message (on) or take yours off. */
   react: (message: Message, emoji: string, on: boolean) => Promise<void>
+  /** 上下文管理, behind a right-click. */
+  manage: Manage
+  /** The 新话题 starts at this message. */
+  topicHere: boolean
 }) {
   const hers = message.from_self
   const [picking, setPicking] = useState(false)
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null)
+  const [editing, setEditing] = useState(false)
+  const [problem, setProblem] = useState('')
+  const pointer = useRef('mouse')
+  const closeMenu = useCallback(() => setMenu(null), [])
   // You put 表情回应 on what she said here.
   const reactable = hers && typedHere(message) && !message.recalled_at
   const toggle = reactable ? (emoji: string, on: boolean) => void react(message, emoji, on) : null
@@ -268,6 +296,16 @@ const Bubble = memo(function Bubble({
   const said = invite ? '' : pictures.length ? wordsOf(message.segments) : message.text || '（一条图片或别的消息）'
   // Her voice from a platform, kept with its audio: the words, and the voice plays beside them.
   const words = own ? said.replace(/^（语音）/, '') : said
+  const hidden = Boolean(message.hidden_at)
+  const act = async (work: Promise<string>) => setProblem(await work)
+  // A right-click (with a mouse) opens 上下文管理; a long press on a phone stays what it was, and so does
+  // a right-click on words you selected (to copy them).
+  const openMenu = (e: React.MouseEvent) => {
+    ;(press.handlers as { onContextMenu?: (e: React.MouseEvent) => void }).onContextMenu?.(e)
+    if (e.defaultPrevented || pointer.current === 'touch' || window.getSelection()?.toString()) return
+    e.preventDefault()
+    setMenu({ x: e.clientX, y: e.clientY })
+  }
   if (takenBack(message)) {
     return (
       <li data-message={message.id} className="mt-2 text-center text-[11px] text-muted-foreground">
@@ -296,12 +334,34 @@ const Bubble = memo(function Bubble({
       )}
       <div
         {...press.handlers}
+        onPointerDown={(e) => {
+          pointer.current = e.pointerType
+        }}
+        onContextMenu={openMenu}
         className={cn(
           'relative flex max-w-[72%] min-w-0 flex-col transition-transform',
           !hers && 'items-end',
           press.pressed && 'scale-[.98] motion-reduce:scale-100',
+          hidden && !editing && 'opacity-50',
         )}
       >
+        {menu && (
+          <MessageMenu
+            at={menu}
+            name={botName}
+            words={sticker || invite || message.recalled_at ? '' : (message.text || pictures.length ? words.trim() : '')}
+            editable={!sticker && !invite && Boolean(message.text) && !message.recalled_at}
+            hidden={hidden}
+            topicHere={topicHere}
+            onEdit={() => {
+              setProblem('')
+              setEditing(true)
+            }}
+            onHide={() => void act(manage.edit(message, { hidden: !hidden }))}
+            onTopic={() => void act(manage.topic(topicHere ? null : message))}
+            onClose={closeMenu}
+          />
+        )}
         {picking && toggle && (
           <ReactionPicker
             mine={reactions.filter((r) => r.ids.includes(YOU)).map((r) => r.emoji)}
@@ -354,7 +414,16 @@ const Bubble = memo(function Bubble({
             ))}
           </div>
         ) : null}
-        {!sticker && words && (
+        {editing ? (
+          <EditWords
+            text={message.text}
+            mine={!hers}
+            onSave={(text) => manage.edit(message, { text })}
+            onCancel={() => setEditing(false)}
+          />
+        ) : (
+          !sticker &&
+          words && (
           <p
             title={timeLine(message.sent_at)}
             className={cn(
@@ -368,10 +437,18 @@ const Bubble = memo(function Bubble({
           >
             {words}
           </p>
+          )
         )}
         <ReactionChips reactions={reactions} onToggle={toggle} right={!hers} />
         {own && <Voice botId={botId} message={message} />}
         {!typedHere(message) && <span className="px-2 pt-0.5 text-[11px] text-muted-foreground">来自平台</span>}
+        {/* 上下文管理: a right-click here, or the console's 消息记录 page. */}
+        {(hidden || message.edited_at) && (
+          <span className="px-2 pt-0.5 text-[11px] text-muted-foreground">
+            {hidden ? `${botName}看不到这条` : '改过'}
+          </span>
+        )}
+        {problem && <span className="px-2 pt-0.5 text-[11px] text-destructive">{problem}</span>}
       </div>
       {/* Beside the bubble, not under it: a few short messages in a row stay close together. */}
       {hers ? (
@@ -712,6 +789,60 @@ function Conversation({ bot, channel, activity, onKeepsakes, onReminders, onTask
   }, [here])
   const lastAnswer = here.findLast((m) => answers.has(m.id))?.id
   const rows = all.length > shown ? all.slice(all.length - shown) : all
+  // 上下文管理: where the 新话题 starts in what is loaded ('end': with what comes next).
+  const [topic, setTopic] = useState<{ channel: number; from: number | null } | null>(null)
+  const topicFrom = topic?.channel === channel ? topic.from : null
+  useEffect(() => {
+    let live = true
+    getJson<ContextView>(`/api/channels/${channel}/context`).then(
+      (view) => live && setTopic({ channel, from: view.topic_from }),
+      () => {},
+    )
+    return () => {
+      live = false
+    }
+  }, [channel])
+  const topicAt = useMemo(() => {
+    if (topicFrom === null || !messages?.length) return null
+    const at = messages.find((m) => m.id >= topicFrom)
+    if (!at) return 'end'
+    // Older than what is loaded: no line.
+    return at.id === messages[0].id && at.id !== topicFrom && older !== 'done' ? null : at.id
+  }, [topicFrom, messages, older])
+  const manage = useMemo<Manage>(
+    () => ({
+      edit: async (message, change) => {
+        try {
+          const done = await sendJson<MessageEdited>('PATCH', `/api/messages/${message.id}`, change)
+          const now = new Map(done.messages.filter((m) => m.channel_id === channel).map((m) => [m.id, m]))
+          setMessages((current) => {
+            if (!current) return current
+            const next = current.map((m) => {
+              const changed = now.get(m.id)
+              return changed ? { ...changed, reactions: m.reactions } : m
+            })
+            seen.set(channel, next)
+            return next
+          })
+          return ''
+        } catch (e) {
+          return failed(e)
+        }
+      },
+      topic: async (message) => {
+        try {
+          const view = await sendJson<ContextView>('PUT', `/api/channels/${channel}/topic`, {
+            message_id: message?.id ?? null,
+          })
+          setTopic({ channel, from: view.topic_from })
+          return ''
+        } catch (e) {
+          return failed(e)
+        }
+      },
+    }),
+    [channel],
+  )
 
   useEffect(() => {
     let cancelled = false
@@ -736,6 +867,27 @@ function Conversation({ bot, channel, activity, onKeepsakes, onReminders, onTask
   useEffect(
     () =>
       subscribe((item) => {
+        if (item.kind === 'reconnected') {
+          // The live connection was away: read the newest again, so nothing she said meanwhile is missing.
+          getJson<Message[]>(`/api/channels/${channel}/messages?limit=${FIRST}`).then(
+            (fresh) => {
+              const last = fresh.at(-1)
+              if (last?.from_self) {
+                setWaitingSince(null)
+                setWriting('')
+              }
+              const yours = new Set(fresh.filter((m) => !m.from_self).map((m) => m.text))
+              setPending((list) => list.filter((p) => !yours.has(p.text)))
+              setMessages((current) => {
+                const next = caughtUp(current, fresh)
+                if (next) seen.set(channel, next)
+                return next
+              })
+            },
+            () => {}, // still away: the next reconnection tries again
+          )
+          return
+        }
         if (item.kind === 'decision') {
           if (item.decision.channel_id !== channel) return
           setWaitingSince(null)
@@ -761,6 +913,18 @@ function Conversation({ bot, channel, activity, onKeepsakes, onReminders, onTask
           setMessages((current) => {
             if (!current) return current
             const next = current.map((m) => (m.id === item.messageId ? { ...m, reactions: item.reactions } : m))
+            seen.set(channel, next)
+            return next
+          })
+          return
+        }
+        if (item.kind === 'edited') {
+          // 上下文管理 changed it on the console: shown as it is now, nothing else happens.
+          const changed = item.message
+          if (changed.channel_id !== channel) return
+          setMessages((current) => {
+            if (!current) return current
+            const next = current.map((m) => (m.id === changed.id ? { ...changed, reactions: m.reactions } : m))
             seen.set(channel, next)
             return next
           })
@@ -1220,22 +1384,27 @@ function Conversation({ bot, channel, activity, onKeepsakes, onReminders, onTask
                 </span>
               </li>
             ) : (
-              <Bubble
-                key={row.key}
-                message={row.message}
-                botId={bot.bot_id}
-                botName={bot.name}
-                first={row.first}
-                fresh={arrived.has(row.message.id)}
-                found={row.message.id === found}
-                last={row.message.id === lastMine?.id || row.message.id === lastAnswer}
-                takeBack={takeBack}
-                play={play}
-                react={react}
-                again={waitingSince === null && !writing && !blocked && answers.has(row.message.id) ? again : null}
-              />
+              <Fragment key={row.key}>
+                {row.message.id === topicAt && <TopicLine name={bot.name} onCancel={() => void manage.topic(null)} />}
+                <Bubble
+                  message={row.message}
+                  botId={bot.bot_id}
+                  botName={bot.name}
+                  first={row.first}
+                  fresh={arrived.has(row.message.id)}
+                  found={row.message.id === found}
+                  last={row.message.id === lastMine?.id || row.message.id === lastAnswer}
+                  takeBack={takeBack}
+                  play={play}
+                  react={react}
+                  again={waitingSince === null && !writing && !blocked && answers.has(row.message.id) ? again : null}
+                  manage={manage}
+                  topicHere={row.message.id === topicAt}
+                />
+              </Fragment>
             ),
           )}
+          {topicAt === 'end' && <TopicLine name={bot.name} onCancel={() => void manage.topic(null)} />}
           {pending.map((p) => (
             <Sending key={p.key} text={p.words ?? p.text} thumbs={p.thumbs} />
           ))}

@@ -858,6 +858,7 @@ class PluginManager:
         await asyncio.to_thread(move)
         fresh = manifest.id not in self.installed
         self.installed[manifest.id] = (manifest, target)
+        self.code.pop(manifest.id, None)
         self.skill_index[manifest.id] = await asyncio.to_thread(self._skills_of, manifest, target)
         switch = (
             # On, but for no companion yet: the user picks who gets it.

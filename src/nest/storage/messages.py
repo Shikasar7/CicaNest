@@ -12,8 +12,14 @@ from nest.storage.db import Database
 
 MESSAGE_COLUMNS = (
     "id, channel_id, external_id, sender_id, sender_name, from_self, text, segments, mentions, "
-    "reply_to, sent_at, received_at, source, recalled_at"
+    "reply_to, sent_at, received_at, source, recalled_at, hidden_at, edited_at"
 )
+# 上下文管理 (what the companions read of a chat): a message left out by hand, a desk-chat message taken
+# back (gone for good), and what came before the channel's 新话题 are not theirs to read.
+HEARD = """hidden_at IS NULL AND NOT (recalled_at IS NOT NULL AND external_id LIKE 'app:%')
+    AND id >= coalesce((SELECT topic_from FROM channels WHERE channels.id = messages.channel_id), 0)"""
+EDIT_MAX = 4000  # characters a message may have after 改
+NOTE_MAX = 2000  # characters of a private chat's note of older talk, written by hand
 
 
 def grouped_reactions(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -243,13 +249,105 @@ class MessageStore:
         )
         return [self._row(row) for row in reversed(rows)]
 
-    async def after(self, channel: int, message_id: int, *, limit: int = 50) -> list[dict[str, Any]]:
-        """Messages stored after message id `message_id` in a channel, oldest first."""
+    async def heard(
+        self, channel: int, *, limit: int = 50, before: int | None = None
+    ) -> list[dict[str, Any]]:
+        """What the companions read of a channel: like `recent`, without what 上下文管理 leaves out (hidden by
+        hand, before the 新话题, taken back in the desk chat)."""
         rows = await self.db.fetchall(
-            f"SELECT {MESSAGE_COLUMNS} FROM messages WHERE channel_id = ? AND id > ? ORDER BY id LIMIT ?",
+            f"""SELECT {MESSAGE_COLUMNS} FROM messages
+                WHERE channel_id = ? AND (? IS NULL OR id < ?) AND {HEARD}
+                ORDER BY sent_at DESC, id DESC LIMIT ?""",
+            (channel, before, before, limit),
+        )
+        return [self._row(row) for row in reversed(rows)]
+
+    async def after(
+        self, channel: int, message_id: int, *, limit: int = 50, heard: bool = False
+    ) -> list[dict[str, Any]]:
+        """Messages stored after message id `message_id` in a channel, oldest first; with `heard`, only what
+        the companions read (see `heard`)."""
+        rows = await self.db.fetchall(
+            f"""SELECT {MESSAGE_COLUMNS} FROM messages WHERE channel_id = ? AND id > ?
+                {f"AND {HEARD}" if heard else ""} ORDER BY id LIMIT ?""",
             (channel, message_id, limit),
         )
         return [self._row(row) for row in rows]
+
+    async def copies(self, message_id: int) -> list[dict[str, Any]]:
+        """A message as every one of our accounts in that place stored it (one QQ group seen by three bots,
+        a desk group's members): the one asked for first. A private chat is one account's own. Empty when
+        there is no such message."""
+        row = await self.message(message_id)
+        if row is None:
+            return []
+        rows = await self.db.fetchall(
+            f"""SELECT {", ".join(f"m.{name.strip()}" for name in MESSAGE_COLUMNS.split(","))}
+                FROM messages m JOIN channels c ON c.id = m.channel_id
+                JOIN channels here ON here.id = ?
+                WHERE m.external_id = ? AND m.id != ? AND here.kind != 'private'
+                  AND c.kind = here.kind AND c.external_id = here.external_id
+                  AND substr(c.account_id, 1, instr(c.account_id, ':'))
+                      = substr(here.account_id, 1, instr(here.account_id, ':'))""",
+            (row["channel_id"], row["external_id"], message_id),
+        )
+        return [row, *(self._row(r) for r in rows)]
+
+    async def set_hidden(self, message_id: int, hidden: bool) -> list[dict[str, Any]]:
+        """不让她们看到 (or show it to them again): every copy of the message. Returns the copies as they are
+        now."""
+        copies = await self.copies(message_id)
+        if copies:
+            ids = [row["id"] for row in copies]
+            async with self.db.transaction() as conn:
+                await conn.execute(
+                    f"UPDATE messages SET hidden_at = ? WHERE id IN ({','.join('?' * len(ids))})",
+                    (time.time() if hidden else None, *ids),
+                )
+        return [row for row in [await self.message(row["id"]) for row in copies] if row]
+
+    async def edit(self, message_id: int, text: str) -> list[dict[str, Any]]:
+        """改: new words for a message, in every copy of it. Pictures, stickers and the like it carried stay;
+        its words become `text`. Returns the copies as they are now."""
+        copies = await self.copies(message_id)
+        now = time.time()
+        async with self.db.transaction() as conn:
+            for row in copies:
+                kept = [s for s in row["segments"] if s.get("type") != "text"]
+                segments = ([{"type": "text", "data": {"text": text}}] if text else []) + kept
+                await conn.execute(
+                    "UPDATE messages SET text = ?, segments = ?, edited_at = ? WHERE id = ?",
+                    (text, json.dumps(segments, ensure_ascii=False), now, row["id"]),
+                )
+        return [row for row in [await self.message(row["id"]) for row in copies] if row]
+
+    async def topic_from(self, channel: int) -> int | None:
+        row = await self.db.fetchone("SELECT topic_from FROM channels WHERE id = ?", (channel,))
+        return row["topic_from"] if row else None
+
+    async def start_topic(self, message_id: int | None, channels: list[int]) -> None:
+        """新话题: in each of `channels` (one place as our accounts see it), the companions read from this
+        message on (its copy there, or the first message after it); None reads all of it again. Setting one
+        clears a private chat's note of older talk, which would carry the old topic on."""
+        anchor = await self.message(message_id) if message_id is not None else None
+        async with self.db.transaction() as conn:
+            for channel in channels:
+                start = None
+                if anchor is not None:
+                    cursor = await conn.execute(
+                        """SELECT coalesce(
+                               (SELECT id FROM messages
+                                WHERE channel_id = ? AND (external_id = ? OR sent_at >= ?)
+                                ORDER BY external_id = ? DESC, sent_at, id LIMIT 1),
+                               -- Nothing from then on here yet: whatever comes next starts it.
+                               (SELECT coalesce(max(id), 0) + 1 FROM messages))""",
+                        (channel, anchor["external_id"], anchor["sent_at"], anchor["external_id"]),
+                    )
+                    found = await cursor.fetchone()
+                    await cursor.close()
+                    start = found[0]
+                await conn.execute("UPDATE channels SET topic_from = ? WHERE id = ?", (start, channel))
+                await conn.execute("DELETE FROM channel_memories WHERE channel_id = ?", (channel,))
 
     async def memory(self, channel: int) -> tuple[str, int]:
         """(summary of a private chat's older talk, the last message id in it)."""
@@ -272,14 +370,16 @@ class MessageStore:
     ) -> list[dict[str, Any]]:
         """答题's look through the chat log: the newest `limit` messages of a channel older than message id
         `before` that contain one of `words` (in the text or in a shared card) or, with `links`, carry a
-        link or a card; oldest first. Recalled messages are left out."""
+        link or a card; oldest first. Recalled messages, and those hidden by hand (上下文管理), are left
+        out."""
         found: dict[int, dict[str, Any]] = {}
         likes = [f"%{_escape_like(word)}%" for word in words if word.strip()]
         if likes:
             matches = " OR ".join("text LIKE ? ESCAPE '\\' OR segments LIKE ? ESCAPE '\\'" for _ in likes)
             rows = await self.db.fetchall(
                 f"""SELECT {MESSAGE_COLUMNS} FROM messages
-                    WHERE channel_id = ? AND id < ? AND recalled_at IS NULL AND ({matches})
+                    WHERE channel_id = ? AND id < ? AND recalled_at IS NULL AND hidden_at IS NULL
+                      AND ({matches})
                     ORDER BY sent_at DESC, id DESC LIMIT ?""",
                 (channel, before, *[like for like in likes for _ in (0, 1)], limit),
             )
@@ -287,7 +387,7 @@ class MessageStore:
         if links:
             rows = await self.db.fetchall(
                 f"""SELECT {MESSAGE_COLUMNS} FROM messages
-                    WHERE channel_id = ? AND id < ? AND recalled_at IS NULL
+                    WHERE channel_id = ? AND id < ? AND recalled_at IS NULL AND hidden_at IS NULL
                       AND (text LIKE '%http%' OR segments LIKE '%"type": "json"%'
                            OR segments LIKE '%"type": "share"%')
                     ORDER BY sent_at DESC, id DESC LIMIT ?""",

@@ -10,6 +10,7 @@ from typing import Any
 
 import httpx
 
+from nest import plugin_code
 from nest.llm.anthropic import API_VERSION
 from nest.llm.base import ProviderError
 from nest.llm.http import client, status_error, transport_error
@@ -38,7 +39,13 @@ async def list_models(
     """Model ids, sorted. Raises ProviderError (secret-free) when the interface can't be asked."""
     headers: dict[str, str] = {}
     params: dict[str, Any] = {}
-    if kind == "gemini":
+    added = plugin_code.MODEL_KINDS.get(kind)
+    if added is not None and added.list_models is not None:
+        return await added.list_models(base_url, key, proxy=proxy, wait=wait, transport=transport)
+    # A plugin's kind without a list of its own, at Google's Gemini address: listed the Gemini way. (Built-in
+    # OpenAI kinds there use Google's OpenAI-compatible address, which lists its models the OpenAI way.)
+    gemini_like = added is not None and "generativelanguage.googleapis.com" in base_url
+    if kind == "gemini" or gemini_like:
         return await _gemini_models(base_url, key, proxy=proxy, wait=wait, transport=transport)
     if kind == "anthropic":
         headers["anthropic-version"] = API_VERSION

@@ -523,7 +523,10 @@ def test_a_message_this_account_never_got_is_answered_with_an_at() -> None:
 
 
 async def test_hourly_limit(world: World, tmp_path: Path) -> None:
-    world.brain.policy = Policy(**{**FAST.__dict__, "hourly_limit": 1})
+    [bot] = [b for b in await world.repo.bots() if b.account_id == "qq:10001"]
+    assert bot.hourly_limit == 30  # what every bot had before it could be set
+    await world.repo.update_bot(bot.id, hourly_limit=1)  # 每小时最多说几次, per bot
+    await world.brain.load()
     world.providers["10001"].queue("一", "二")
     await world.say("阿鲸 1", accounts=["10001"])
     await world.settle(1)

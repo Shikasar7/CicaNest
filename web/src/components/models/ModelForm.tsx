@@ -29,6 +29,7 @@ import { CHANGED_ELSEWHERE, type Draft } from '@/lib/drafts'
 import { editKeys } from '@/lib/forms'
 import {
   CODEX_AUTH_FILE,
+  KIND_OPTIONS,
   MODEL_KINDS,
   usePluginKinds,
   OPTION_LABEL,
@@ -412,7 +413,7 @@ export function ModelForm({
             />
           )}
         </Field>
-        {(form.kind === 'openai_chat' || form.kind === 'gemini') && (
+        {(KIND_OPTIONS[form.kind]?.includes('temperature') ?? false) && (
           <Field label="温度" hint="0–2，留空用模型默认" error={errorFor('temperature')}>
             {(control) => (
               <Input
@@ -456,13 +457,13 @@ export function ModelForm({
             )}
           </Field>
         )}
-        {(form.kind === 'anthropic' || form.kind === 'gemini') && (
+        {(KIND_OPTIONS[form.kind]?.includes('effort') ?? false) && (
           <Field
             label="思考档"
             hint={
-              form.kind === 'gemini'
-                ? '低最快，聊天够用；中和高想得更久，稍慢，也多用一点 token（Gemini 2.x 按思考预算换算）'
-                : '低最快，但常跳过思考，偶尔会把“该怎么接”写进回复；中和高回复前先想一下，稍慢，也多用一点 token'
+              form.kind === 'anthropic'
+                ? '低最快，但常跳过思考，偶尔会把“该怎么接”写进回复；中和高回复前先想一下，稍慢，也多用一点 token'
+                : '低最快，聊天够用；中和高想得更久，稍慢，也多用一点 token（Gemini 2.x 按思考预算换算）'
             }
           >
             {(control) => (

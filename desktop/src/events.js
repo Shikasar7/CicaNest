@@ -10,6 +10,9 @@ const log = require('./log')
 
 const RETRY_MIN_MS = 2000
 const RETRY_MAX_MS = 30_000
+// nest says something every 15 seconds even when nothing happens; this long without a byte, the connection
+// died without a word (the network dropped, the other computer slept) and a new one is opened.
+const SILENT_MS = 45_000
 
 class EventStream {
   /** onEvent(kind, data) for each event; onUp(bool) when the stream opens or drops. */
@@ -23,24 +26,46 @@ class EventStream {
     this.retry = RETRY_MIN_MS
     this.stopped = true
     this.buffer = ''
+    this.heard = 0
+    this.watch = null
+    this.silentMs = SILENT_MS
   }
 
   start() {
     if (!this.stopped) return
     this.stopped = false
     this.open()
+    this.watch = setInterval(() => this.check(), this.silentMs / 3)
+    this.watch.unref?.()
+  }
+
+  /** Open, and silent for too long: given up for dead, a new connection in its place. */
+  check() {
+    if (this.stopped || !this.heard || Date.now() - this.heard <= this.silentMs) return
+    log.info('event stream: silent for too long, connecting again')
+    this.drop()
+    this.later()
+  }
+
+  /** Let go of the current request; whatever it still says (an error, its end) is not listened to. */
+  drop() {
+    const req = this.request
+    this.request = null
+    this.heard = 0
+    try {
+      req?.abort?.()
+      req?.destroy?.()
+    } catch {
+      // already closed
+    }
   }
 
   stop() {
     this.stopped = true
     clearTimeout(this.timer)
-    try {
-      this.request?.abort?.()
-      this.request?.destroy?.()
-    } catch {
-      // already closed
-    }
-    this.request = null
+    clearInterval(this.watch)
+    this.watch = null
+    this.drop()
   }
 
   later() {
@@ -52,6 +77,7 @@ class EventStream {
   }
 
   feed(chunk) {
+    this.heard = Date.now()
     this.buffer += chunk
     let end
     while ((end = this.buffer.indexOf('\n\n')) >= 0) {
@@ -81,6 +107,7 @@ class EventStream {
     }
     this.retry = RETRY_MIN_MS
     this.buffer = ''
+    this.heard = Date.now()
     this.onUp(true)
     return true
   }
@@ -98,15 +125,19 @@ class EventStream {
       useSessionCookies: true,
     })
     req.setHeader('accept', 'text/event-stream')
-    req.on('response', (res) => {
-      if (!this.opened(res.statusCode)) return
-      res.on('data', (chunk) => this.feed(chunk.toString('utf8')))
-      res.on('end', () => this.later())
-      res.on('error', () => this.later())
-    })
-    req.on('error', () => this.later())
-    req.end()
+    const mine = (then) => (...args) => req === this.request && then(...args)
+    req.on(
+      'response',
+      mine((res) => {
+        if (!this.opened(res.statusCode)) return
+        res.on('data', mine((chunk) => this.feed(chunk.toString('utf8'))))
+        res.on('end', mine(() => this.later()))
+        res.on('error', mine(() => this.later()))
+      }),
+    )
+    req.on('error', mine(() => this.later()))
     this.request = req
+    req.end()
   }
 
   openLocal() {
@@ -115,6 +146,7 @@ class EventStream {
       this.later()
       return
     }
+    const mine = (then) => (...args) => req === this.request && then(...args)
     const req = http.request(
       {
         host: '127.0.0.1',
@@ -124,19 +156,20 @@ class EventStream {
         agent: false,
       },
       (res) => {
+        if (req !== this.request) return res.resume()
         if (!this.opened(res.statusCode)) {
           res.resume()
           return
         }
         res.setEncoding('utf8')
-        res.on('data', (chunk) => this.feed(chunk))
-        res.on('end', () => this.later())
-        res.on('error', () => this.later())
+        res.on('data', mine((chunk) => this.feed(chunk)))
+        res.on('end', mine(() => this.later()))
+        res.on('error', mine(() => this.later()))
       },
     )
-    req.on('error', () => this.later())
-    req.end()
+    req.on('error', mine(() => this.later()))
     this.request = req
+    req.end()
   }
 }
 

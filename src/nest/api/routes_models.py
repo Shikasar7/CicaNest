@@ -353,7 +353,7 @@ def _key_input(kind: str, key: str | None, clear: bool) -> str | None:
     if key is None:
         return None
     key = key.strip()
-    if kind == "gemini" and key.startswith("{"):
+    if (kind == "gemini" or kind in plugin_code.MODEL_KINDS) and key.startswith("{"):
         # Vertex AI's JSON credential: kept cut down to what a token needs, on one line.
         try:
             return google_auth.compact(key)

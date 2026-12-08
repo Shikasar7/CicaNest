@@ -630,6 +630,8 @@ async def test_a_signed_out_device_stops_hearing_the_live_stream(
     assert (await world.local().delete("/api/remote/devices")).status_code == 200  # signs the phone out
     response = await asyncio.wait_for(listening, 5)
     assert response.status_code == 200 and response.text.startswith("event: hello")
+    # While quiet it said "ping", as an event the page sees (it notices a dead connection by its absence).
+    assert "event: ping\ndata: {}\n\n" in response.text
 
 
 def test_forwarded_addresses_are_not_believed(tmp_path: Path) -> None:

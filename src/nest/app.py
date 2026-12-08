@@ -45,6 +45,7 @@ from nest.api.routes_persona_sets import router as persona_sets_router
 from nest.api.routes_personas import router as personas_router
 from nest.api.routes_pet_art import router as pet_art_router
 from nest.api.routes_plugins import router as plugins_router
+from nest.api.routes_presets import router as presets_router
 from nest.api.routes_qq_password import router as qq_password_router
 from nest.api.routes_reminders import router as reminders_router
 from nest.api.routes_remote import public as remote_public_router
@@ -587,6 +588,7 @@ def create_app(
     app.include_router(personas_router)
     app.include_router(persona_sets_router)
     app.include_router(tones_router)
+    app.include_router(presets_router)
     app.include_router(usage_router)
     app.include_router(watches_router)
     app.include_router(stickers_router)

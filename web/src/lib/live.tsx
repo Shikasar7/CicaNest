@@ -7,6 +7,7 @@ import {
   type Account,
   type AccountStatus,
   type AvatarView,
+  type ChatPreset,
   type Decision,
   type GameView,
   type LogLine,
@@ -28,6 +29,8 @@ export type LiveState = 'connecting' | 'open' | 'login' | 'down'
 
 export type LiveItem =
   | { kind: 'message' | 'recall'; message: Message }
+  /** 上下文管理: a message was changed by hand (its words, or whether the companions read it). */
+  | { kind: 'edited'; message: Message }
   /** 表情回应: what a message has on it now. */
   | { kind: 'reaction'; channelId: number; messageId: number; reactions: Reaction[] }
   | { kind: 'decision'; decision: Decision }
@@ -43,6 +46,8 @@ export type LiveItem =
   | { kind: 'approval'; botId: string; approvalId: number; status: string }
   /** A 小游戏 with a companion changed: a move, her turn, its end. */
   | { kind: 'game'; game: GameView }
+  /** The live connection is back after a break: what came meanwhile was missed (a chat reads it again). */
+  | { kind: 'reconnected' }
 
 type Listener = (item: LiveItem) => void
 
@@ -85,6 +90,8 @@ const SubscribeContext = createContext<Live['subscribe'] | null>(null)
 const NO_AVATARS: Record<string, AvatarView> = {}
 // How long a tab may sit in the background before it lets go of its live connection.
 const IDLE_AFTER_MS = 30_000
+// nest pings every 15 seconds; this long without a word, the connection is taken for dead.
+const SILENT_MS = 45_000
 
 /** False once the tab has been in the background for IDLE_AFTER_MS; true again as soon as it is shown. Over
  * plain http a browser keeps at most 6 connections to one address, and every console tab holds one for its
@@ -141,100 +148,133 @@ export function LiveProvider({ children }: { children: ReactNode }) {
     [fetchedAvatars],
   )
   const listeners = useRef(new Set<Listener>())
+  const hellos = useRef(0) // hellos heard so far: every one after the first is a reconnection
   const active = usePageActive()
 
   useEffect(() => {
     // A background tab closes its connection; shown again, it reconnects and "hello" refetches every page.
     if (!active) return
-    const source = new EventSource('/api/events')
     const json = (event: Event) => JSON.parse((event as MessageEvent<string>).data)
     const emit = (item: LiveItem) => {
       for (const listener of listeners.current) listener(item)
     }
+    let source: EventSource
+    let heard = Date.now()
+    let pinged = false // this nest says "ping" (older ones send a comment the page never sees)
 
-    source.addEventListener('hello', (event) => {
-      setState('open')
-      setAccounts(json(event).accounts as Account[])
-      setChannelsVersion((v) => v + 1)
-      setBotsVersion((v) => v + 1)
-      setProvidersVersion((v) => v + 1)
-      setSystemVersion((v) => v + 1)
-      setWatchesVersion((v) => v + 1)
-      setAvatarsVersion((v) => v + 1)
-      setStickersVersion((v) => v + 1)
-      setSlangVersion((v) => v + 1)
-    })
-    source.addEventListener('status', (event) => {
-      const update = json(event) as AccountStatus & { account_id: string }
-      setAccounts((current) =>
-        current.map((account) =>
-          account.id === update.account_id
-            ? { ...account, status: { state: update.state, detail: update.detail, since: update.since } }
-            : account,
-        ),
-      )
-    })
-    source.addEventListener('channels', () => setChannelsVersion((v) => v + 1))
-    source.addEventListener('bots', () => setBotsVersion((v) => v + 1))
-    source.addEventListener('providers', () => setProvidersVersion((v) => v + 1))
-    source.addEventListener('foreign', () => setBotsVersion((v) => v + 1))
-    for (const kind of ['message', 'recall'] as const) {
-      source.addEventListener(kind, (event) => {
-        if (kind === 'message') setChannelsVersion((v) => v + 1)
-        emit({ kind, message: json(event) as Message })
+    const open = () => {
+      source = new EventSource('/api/events')
+      pinged = false
+      heard = Date.now()
+      const on = (kind: string, handle: (event: Event) => void) =>
+        source.addEventListener(kind, (event) => {
+          heard = Date.now()
+          handle(event)
+        })
+
+      on('ping', () => {
+        pinged = true
       })
-    }
-    source.addEventListener('reaction', (event) => {
-      const update = json(event) as { channel_id: number; message_id: number; reactions: Reaction[] }
-      emit({ kind: 'reaction', channelId: update.channel_id, messageId: update.message_id, reactions: update.reactions })
-    })
-    source.addEventListener('desk_delta', (event) => {
-      const update = json(event) as { channel_id: number; text: string }
-      emit({ kind: 'desk_delta', channelId: update.channel_id, text: update.text })
-    })
-    source.addEventListener('system', () => setSystemVersion((v) => v + 1))
-    source.addEventListener('avatars', () => setAvatarsVersion((v) => v + 1))
-    source.addEventListener('stickers', () => setStickersVersion((v) => v + 1))
-    source.addEventListener('pet_art', () => setStickersVersion((v) => v + 1)) // 「形象 → 桌宠」, the same page
-    source.addEventListener('slang', () => setSlangVersion((v) => v + 1))
-    source.addEventListener('memories', () => setMemoriesVersion((v) => v + 1))
-    source.addEventListener('issues', () => setIssuesVersion((v) => v + 1))
-    source.addEventListener('groups', () => {
-      setStickersVersion((v) => v + 1)
-      setSlangVersion((v) => v + 1)
-    })
-    source.addEventListener('log', (event) => emit({ kind: 'log', line: json(event) as LogLine }))
-    source.addEventListener('decision', (event) => {
-      setBotsVersion((v) => v + 1)
-      emit({ kind: 'decision', decision: json(event) as Decision })
-    })
-    source.addEventListener('watch', (event) => {
-      const update = json(event) as WatchEvent
-      setWatchesVersion((v) => v + 1)
-      emit({ kind: 'watch', watchId: update.watch_id, run: update.run })
-    })
-    source.addEventListener('approval', (event) => {
-      const update = json(event) as { id: number; bot_id: string; status: string }
-      emit({ kind: 'approval', botId: update.bot_id, approvalId: update.id, status: update.status })
-    })
-    source.addEventListener('workspace', (event) => {
-      emit({ kind: 'workspace', botId: (json(event) as { bot_id: string }).bot_id })
-    })
-    source.addEventListener('game', (event) => emit({ kind: 'game', game: json(event) as GameView }))
-    for (const name of ['task', 'task_step']) {
-      source.addEventListener(name, (event) => {
-        const update = json(event) as { bot_id: string; id: number }
-        emit({ kind: 'task', botId: update.bot_id, taskId: update.id })
+      on('hello', (event) => {
+        setState('open')
+        setAccounts(json(event).accounts as Account[])
+        setChannelsVersion((v) => v + 1)
+        setBotsVersion((v) => v + 1)
+        setProvidersVersion((v) => v + 1)
+        setSystemVersion((v) => v + 1)
+        setWatchesVersion((v) => v + 1)
+        setAvatarsVersion((v) => v + 1)
+        setStickersVersion((v) => v + 1)
+        setSlangVersion((v) => v + 1)
+        // Connected again: what came while it was away was not heard, so an open chat reads it again.
+        if (hellos.current++ > 0) emit({ kind: 'reconnected' })
       })
+      on('status', (event) => {
+        const update = json(event) as AccountStatus & { account_id: string }
+        setAccounts((current) =>
+          current.map((account) =>
+            account.id === update.account_id
+              ? { ...account, status: { state: update.state, detail: update.detail, since: update.since } }
+              : account,
+          ),
+        )
+      })
+      on('channels', () => setChannelsVersion((v) => v + 1))
+      on('bots', () => setBotsVersion((v) => v + 1))
+      on('providers', () => setProvidersVersion((v) => v + 1))
+      on('foreign', () => setBotsVersion((v) => v + 1))
+      for (const kind of ['message', 'recall', 'edited'] as const) {
+        on(kind, (event) => {
+          if (kind === 'message') setChannelsVersion((v) => v + 1)
+          emit({ kind, message: json(event) as Message })
+        })
+      }
+      on('reaction', (event) => {
+        const update = json(event) as { channel_id: number; message_id: number; reactions: Reaction[] }
+        emit({ kind: 'reaction', channelId: update.channel_id, messageId: update.message_id, reactions: update.reactions })
+      })
+      on('desk_delta', (event) => {
+        const update = json(event) as { channel_id: number; text: string }
+        emit({ kind: 'desk_delta', channelId: update.channel_id, text: update.text })
+      })
+      on('system', () => setSystemVersion((v) => v + 1))
+      on('avatars', () => setAvatarsVersion((v) => v + 1))
+      on('stickers', () => setStickersVersion((v) => v + 1))
+      on('pet_art', () => setStickersVersion((v) => v + 1)) // 「形象 → 桌宠」, the same page
+      on('slang', () => setSlangVersion((v) => v + 1))
+      on('memories', () => setMemoriesVersion((v) => v + 1))
+      on('issues', () => setIssuesVersion((v) => v + 1))
+      on('groups', () => {
+        setStickersVersion((v) => v + 1)
+        setSlangVersion((v) => v + 1)
+      })
+      on('log', (event) => emit({ kind: 'log', line: json(event) as LogLine }))
+      on('decision', (event) => {
+        setBotsVersion((v) => v + 1)
+        emit({ kind: 'decision', decision: json(event) as Decision })
+      })
+      on('watch', (event) => {
+        const update = json(event) as WatchEvent
+        setWatchesVersion((v) => v + 1)
+        emit({ kind: 'watch', watchId: update.watch_id, run: update.run })
+      })
+      on('approval', (event) => {
+        const update = json(event) as { id: number; bot_id: string; status: string }
+        emit({ kind: 'approval', botId: update.bot_id, approvalId: update.id, status: update.status })
+      })
+      on('workspace', (event) => {
+        emit({ kind: 'workspace', botId: (json(event) as { bot_id: string }).bot_id })
+      })
+      on('game', (event) => emit({ kind: 'game', game: json(event) as GameView }))
+      for (const name of ['task', 'task_step']) {
+        on(name, (event) => {
+          const update = json(event) as { bot_id: string; id: number }
+          emit({ kind: 'task', botId: update.bot_id, taskId: update.id })
+        })
+      }
+      source.onerror = () => {
+        // EventSource retries by itself; find out whether this is a login problem or the backend being down.
+        getJson('/api/status').then(
+          () => setState('connecting'),
+          (error) => setState(error instanceof ApiError && error.status === 401 ? 'login' : 'down'),
+        )
+      }
     }
-    source.onerror = () => {
-      // EventSource retries by itself; find out whether this is a login problem or the backend being down.
-      getJson('/api/status').then(
-        () => setState('connecting'),
-        (error) => setState(error instanceof ApiError && error.status === 401 ? 'login' : 'down'),
-      )
+
+    open()
+    // A connection can die without a word (the network dropped, the other computer slept): the page would
+    // wait on it forever, hearing nothing. A nest that pings and then falls silent gets a new connection.
+    const watch = window.setInterval(() => {
+      if (pinged && source.readyState !== EventSource.CLOSED && Date.now() - heard > SILENT_MS) {
+        source.close()
+        setState('connecting')
+        open()
+      }
+    }, SILENT_MS / 3)
+    return () => {
+      window.clearInterval(watch)
+      source.close()
     }
-    return () => source.close()
   }, [active])
 
   const subscribe = useCallback((listener: Listener) => {
@@ -335,6 +375,12 @@ export function usePlatforms(): LiveData<PlatformView[]> {
 export function useTones(): LiveData<Tone[]> {
   const { botsVersion, providersVersion } = useLive()
   return useLiveData<Tone[]>('/api/tones', [botsVersion, providersVersion])
+}
+
+/** GET /api/presets, refetched like useBots (preset edits publish a bots event). */
+export function usePresets(): LiveData<ChatPreset[]> {
+  const { botsVersion, providersVersion } = useLive()
+  return useLiveData<ChatPreset[]>('/api/presets', [botsVersion, providersVersion])
 }
 
 /** GET /api/personas, refetched like useBots (persona edits publish a bots event). */

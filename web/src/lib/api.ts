@@ -51,6 +51,11 @@ export function sendBlob<T>(path: string, blob: Blob): Promise<T> {
   return request<T>('PUT', path, blob)
 }
 
+/** POST a file as the raw request body (an imported 聊天预设). */
+export function postBlob<T>(path: string, blob: Blob): Promise<T> {
+  return request<T>('POST', path, blob)
+}
+
 const serverError = (status: number) => `后台出错了（HTTP ${status}），详情见 data/logs/nest.log`
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -309,6 +314,9 @@ export type Message = {
   received_at: number
   source: 'live' | 'backfill'
   recalled_at: number | null
+  /** 上下文管理: left out of what the companions read (不让她们看到), and when its words were changed (改). */
+  hidden_at?: number | null
+  edited_at?: number | null
   /** 表情回应 on it (GET /api/channels/{id}/messages has them; a live "message" event does not). */
   reactions?: Reaction[]
 }
@@ -516,6 +524,34 @@ export type BotChannel = {
   opener_daily?: number
 }
 
+/** One item of a 聊天预设 (SillyTavern's prompt): sent in the list's order (position "list") or inside the
+ * chat `depth` messages from its end ("chat"). A marker is a place nest fills (see MARKERS in
+ * lib/chat-presets). */
+export type PresetItem = {
+  identifier: string
+  name: string
+  role: 'system' | 'user' | 'assistant'
+  content: string
+  enabled: boolean
+  marker: boolean
+  position: 'list' | 'chat'
+  depth: number
+  order: number
+  /** Kinds of generation it is sent for; empty: all. nest only writes normal replies. */
+  triggers: string[]
+}
+
+/** A 聊天预设 (GET /api/presets): its items in order, what its import could not carry over, who uses it. */
+export type ChatPreset = {
+  id: number
+  name: string
+  items: PresetItem[]
+  notes: string[]
+  created_at: number
+  updated_at: number
+  used_by: { bot_id: string; bot: string }[]
+}
+
 /** A 语气 (GET /api/tones): built-in ones can be rewritten and reset, added ones deleted when unused. */
 export type Tone = {
   key: string
@@ -538,7 +574,7 @@ export type Bot = {
   voice?: string
   name: string
   self_id: string
-  /** "qq", "discord", "telegram", "slack", "wecom"; absent on a nest from before other platforms, which has only QQ. */
+  /** "qq", "discord", "telegram", "slack", "wecom", "qqbot"; absent on a nest from before other platforms, which has only QQ. */
   platform?: string
   /** What its platform can do (GET /api/platforms); absent like `platform`: everything. */
   capabilities?: string[]
@@ -551,6 +587,10 @@ export type Bot = {
   backup_provider_id?: string | null
   /** 做事模型: her background tasks and routines run on it; null = her own model. */
   task_provider_id?: string | null
+  /** 每小时最多说几次, all her places together; absent on a nest from before it could be set. */
+  hourly_limit?: number
+  /** 聊天预设 (GET /api/presets) her chats are laid out by; null: none. Absent on a nest from before them. */
+  chat_preset_id?: number | null
   today: Partial<Record<Outcome, number>>
   /** Last time another program spoke as this bot's account (unix seconds), if seen. */
   foreign_at: number | null
@@ -638,7 +678,17 @@ export type Timeline = {
   channel_ids: number[]
   messages: Message[]
   decisions: Decision[]
+  /** 上下文管理: the 新话题's first message (null: they read all of it), the oldest message still in their
+   * context window, and a private chat's note of older talk. */
+  topic_from: number | null
+  window_from: number | null
+  note: string
 }
+
+/** PATCH /api/messages/{id}: the message as every account that has it stores it now. */
+export type MessageEdited = { ok: true; messages: Message[] }
+/** PUT /api/groups/{key}/topic and …/note: what the companions read of the place now. */
+export type ContextView = { ok: true; topic_from: number | null; window_from: number | null; note: string }
 
 /** PATCH /api/bots/{id}: send only what changed (at least one field). Answers {ok: true}. */
 export type BotPatch = {
@@ -648,6 +698,10 @@ export type BotPatch = {
   provider_id?: string | null
   backup_provider_id?: string | null
   task_provider_id?: string | null
+  /** 每小时最多说几次: 1–300. */
+  hourly_limit?: number
+  /** 聊天预设; null: none. */
+  chat_preset_id?: number | null
 }
 
 /** PATCH /api/bots/{id}/channels/{channel_id}. Answers {ok: true}. */

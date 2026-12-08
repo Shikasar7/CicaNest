@@ -4,7 +4,7 @@
 
 <br>
 
-自己托管，数据在自己的电脑上。支持 QQ、Discord、Telegram、Slack 和企业微信，不接平台也能用。
+自己托管，数据在自己的电脑上。支持 QQ（个人号或官方机器人）、Discord、Telegram、Slack 和企业微信，不接平台也能用。
 
 [![Release](https://img.shields.io/github/v/release/Shikasar7/CicaNest?color=5b8def&label=%E4%B8%8B%E8%BD%BD)](https://github.com/Shikasar7/CicaNest/releases/latest)
 [![License](https://img.shields.io/badge/license-AGPL--3.0-7bc8a4)](LICENSE)
@@ -138,6 +138,7 @@ nest 跑在常开的另一台电脑上，Windows 只当聊天窗口和桌宠：
 | QQ | OneBot 11 协议端（NapCat 这类）。nest 能给每个号建一个 NapCat 容器、在控制台扫码，也能接你自己运行的协议端 |
 | Discord、Telegram、Slack | 填官方 Bot 的 Token，支持代理 |
 | 企业微信 | 智能机器人，填 BotID 和 Secret |
+| QQ 官方机器人 | QQ 开放平台（q.qq.com）的机器人，填 AppID 和 AppSecret，不用公网。和个人号是两个身份：只收得到 @ 它的话，回复有次数限制，没有表情包收集、戳一戳和群名片 |
 
 在控制台「伙伴」页点「添伙伴」，选「从号开始加」。桌面上的伙伴也能在她的「接入」里接一个平台，聊天和记忆跟着过去。接好的号在「平台接入」页看连接和在线情况。
 

@@ -136,7 +136,7 @@ class ChatterKeeper:
         return {"said": True, "reason": ""}
 
     async def _words(self, bot: BotConfig, chat: Any, now: float) -> str:
-        rows = await self.brain.store.recent(chat.channel_id, limit=CONTEXT)
+        rows = await self.brain.store.heard(chat.channel_id, limit=CONTEXT)
         mine = [r["text"] for r in rows if str(r["external_id"]).startswith(f"{APP}{KIND}")][-3:]
 
         def show(row: dict[str, Any]) -> str:

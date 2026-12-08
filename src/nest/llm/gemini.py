@@ -33,6 +33,10 @@ from nest.llm.http import client, is_sse, scrub, sse, status_error, transport_er
 EFFORTS = ("low", "medium", "high")
 DEFAULT_EFFORT = "low"  # a chat answer wants to be quick
 BUDGETS = {"low": 1024, "medium": 8192, "high": 24576}  # Gemini 2.x thinks to a token budget
+# maxOutputTokens counts the thinking too: a caller's limit is for the words, and this much more is left for
+# the thoughts before them. Without it a model that thinks a lot spends a short reply's 200 on thinking and
+# says nothing. (Gemini 3 and later think to a level, not a number; their low may still run past 1024.)
+THINKING_ROOM = {"low": 2048, "medium": 8192, "high": 24576}
 SAFETY = [
     {"category": category, "threshold": "BLOCK_NONE"}
     for category in (
@@ -208,7 +212,10 @@ class Gemini:
         tools: Sequence[Tool] = (),
         words_only: bool = False,
     ) -> dict[str, Any]:
-        config: dict[str, Any] = {"maxOutputTokens": max_tokens, "thinkingConfig": self._thinking()}
+        config: dict[str, Any] = {
+            "maxOutputTokens": max_tokens + THINKING_ROOM[self._effort],
+            "thinkingConfig": self._thinking(),
+        }
         chosen = temperature if temperature is not None else self._temperature
         if chosen is not None:
             config["temperature"] = chosen

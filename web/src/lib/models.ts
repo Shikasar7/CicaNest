@@ -75,7 +75,9 @@ export const RESERVED_EXTRA_KEYS = ['model', 'messages', 'input', 'system', 'max
 
 /** Stored options that a model of `kind` does not read (they are dropped on the next save). */
 export function unusedOptions(options: Record<string, unknown>, kind: ProviderKind): string[] {
-  return Object.keys(options).filter((key) => !KIND_OPTIONS[kind].includes(key))
+  const allowed = KIND_OPTIONS[kind]
+  if (!allowed) return []
+  return Object.keys(options).filter((key) => !allowed.includes(key))
 }
 
 export function urlHost(url: string): string | null {

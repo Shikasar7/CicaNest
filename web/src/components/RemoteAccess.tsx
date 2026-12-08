@@ -11,24 +11,10 @@ import { sendJson, type RemoteDevice, type RemoteView } from '@/lib/api'
 import { describeAgent, formatAgo } from '@/lib/format'
 import { useLive } from '@/lib/live'
 import { useLiveData } from '@/lib/live-data'
+import { copyText as copy } from '@/lib/clipboard'
 import { cn } from '@/lib/utils'
 
 const KIND = { lan: '局域网', tailscale: 'Tailscale' } as const
-
-/** Copy text; plain http on the home network has no Clipboard API, so fall back to a selected textarea. */
-async function copy(text: string): Promise<void> {
-  if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text)
-  const area = document.createElement('textarea')
-  area.value = text
-  area.setAttribute('readonly', '')
-  area.style.position = 'fixed'
-  area.style.opacity = '0'
-  document.body.append(area)
-  area.select()
-  const done = document.execCommand('copy')
-  area.remove()
-  if (!done) throw new Error('复制失败')
-}
 
 function Address({ url, label }: { url: string; label: string }) {
   const [copied, setCopied] = useState(false)

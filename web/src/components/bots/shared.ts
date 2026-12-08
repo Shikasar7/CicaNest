@@ -85,6 +85,10 @@ export type BotFormState = {
   providerId: string
   backupId: string
   taskId: string
+  /** 每小时最多说几次, as typed; '' on a nest from before it could be set. */
+  hourlyLimit: string
+  /** 聊天预设 id, or '' for none. */
+  presetId: string
 }
 
 export const botForm = (bot: Bot): BotFormState => ({
@@ -93,7 +97,19 @@ export const botForm = (bot: Bot): BotFormState => ({
   providerId: bot.provider_id ?? '',
   backupId: bot.backup_provider_id ?? '',
   taskId: bot.task_provider_id ?? '',
+  hourlyLimit: bot.hourly_limit == null ? '' : String(bot.hourly_limit),
+  presetId: bot.chat_preset_id == null ? '' : String(bot.chat_preset_id),
 })
+
+export const HOURLY_LIMIT_MAX = 300
+
+/** What is wrong with a typed 每小时最多说几次, or null. */
+export function hourlyLimitProblem(text: string): string | null {
+  const value = text.trim()
+  return /^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= HOURLY_LIMIT_MAX
+    ? null
+    : `填 1–${HOURLY_LIMIT_MAX} 的整数`
+}
 
 // ---- Names and aliases (the backend's limits: 1–20 code points, no control characters) ----
 

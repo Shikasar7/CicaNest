@@ -47,6 +47,7 @@ from nest.core.issues import RECORDER_HINT
 from nest.core.keepsakes import KeepsakeKeeper
 from nest.core.memory import MemoryKeeper
 from nest.core.outreach import games_hint
+from nest.core.presets import ChatPreset
 from nest.core.prompt import (
     AGAIN,
     MEMORY_CHARS,
@@ -87,6 +88,7 @@ from nest.llm.speech import SpeechError
 from nest.storage.accounts import list_accounts
 from nest.storage.bots import MAX_REPLY_LINES, BotChannel, BotConfig, BotRepo
 from nest.storage.messages import MessageStore
+from nest.storage.presets import ChatPresetRepo
 from nest.storage.slang import group_key_of
 from nest.storage.tones import ToneRepo
 
@@ -115,7 +117,6 @@ class Policy:
         120.0  # …or when this long has passed since the last consideration (or at once
     )
     # for an open question to the group, see open_question)
-    hourly_limit: int = 30  # per bot
     global_per_minute: int = 10  # all bots together
     bot_chain_limit: int = 4  # turns in a row by our bots before a human has to speak
     claim_seconds: float = 30.0  # one unprompted bot per group within this window
@@ -292,9 +293,11 @@ class Brain:
         self._welcomed: dict[tuple[str, str], float] = {}  # (group key, person) -> when they were welcomed
         self._welcoming: set[asyncio.Task] = set()
         self.tones: dict[str, Tone] = {}  # 语气 by key (nest.core.tones), re-read by load()
+        self.presets: dict[int, ChatPreset] = {}  # 聊天预设 by id (nest.core.presets), re-read by load()
 
     async def load(self) -> None:
         self.tones = await ToneRepo(self.repo.db).tones()
+        self.presets = await ChatPresetRepo(self.repo.db).presets()
         self.bots = {bot.id: bot for bot in await self.repo.bots()}
         self._by_account = {bot.self_id: bot for bot in self.bots.values()}
         self._our_accounts |= set(self._by_account)
@@ -321,6 +324,12 @@ class Brain:
     def tone(self, key: str, default: str) -> Tone:
         """The tone a channel names, or `default` when it is gone (nest.core.tones.resolve)."""
         return resolve(self.tones, key, default)
+
+    def _preset(self, bot: BotConfig) -> ChatPreset | None:
+        """Her 聊天预设 (nest.core.presets), or None: her chats put together as always. As it is now: it may
+        have been switched while this evaluation was waiting."""
+        chosen = (self.bots.get(bot.id) or bot).chat_preset_id
+        return self.presets.get(chosen) if chosen is not None else None
 
     def default_provider(self) -> str | None:
         """The model of the first bot that has one: what background jobs use unless told otherwise."""
@@ -922,7 +931,7 @@ class Brain:
         if now - state.last_spoke_at < channel.cooldown_seconds:
             return Draft("suppressed", f"刚说过话，还在冷却（{channel.cooldown_seconds:.0f} 秒）")
         spoken = await self.repo.spoken_since(now - 3600, bot.id)
-        if spoken >= self.policy.hourly_limit:
+        if spoken >= bot.hourly_limit:
             return Draft("suppressed", f"这个小时已经说了 {spoken} 句，到上限了")
         if await self.repo.spoken_since(now - 60) >= self.policy.global_per_minute:
             return Draft("suppressed", "所有 bot 这一分钟说得太多了，先停一停")
@@ -1043,12 +1052,12 @@ class Brain:
         channel_id = channel.channel_id
         try:
             summary, upto = await self.store.memory(channel_id)
-            window = await self.store.recent(channel_id, limit=self.policy.context_messages)
+            window = await self.store.heard(channel_id, limit=self.policy.context_messages)
             if not window:
                 return
             older = [
                 row
-                for row in await self.store.after(channel_id, upto, limit=MEMORY_MOST)
+                for row in await self.store.after(channel_id, upto, limit=MEMORY_MOST, heard=True)
                 if row["id"] < window[0]["id"]
             ]
             if len(older) < self.policy.memory_batch:
@@ -1110,11 +1119,11 @@ class Brain:
         private = _private(channel)
         lines = channel.reply_lines if self.chance() * 100 < channel.split_rate else 1  # 分条频率
         while True:
-            history = await self.store.recent(
+            # Without what 上下文管理 leaves out: hidden by hand, before the 新话题, taken back in the desk
+            # chat (gone, not a message marked as taken back).
+            history = await self.store.heard(
                 channel.channel_id, limit=self.policy.context_messages + len(batch), before=batch[0]["id"]
             )
-            # Taken back in the desk chat: gone, not a message marked as taken back.
-            history = [r for r in history if not (r["recalled_at"] and from_app(r["external_id"]))]
             context = await self._heard(bot, channel.channel_id, history[-self.policy.context_messages :])
             shown = batch
             # 答题: only when someone called the bot (in a private chat every message does), and only for
@@ -1313,6 +1322,8 @@ class Brain:
                     + (await self.games.hint(bot.id) if self.games is not None else ""),
                     bubbles=self.desk is not None and from_app(target.get("external_id")),
                     react=react,
+                    preset=self._preset(bot),
+                    model=provider.config.model,
                 )
             else:
                 messages = build_prompt(
@@ -1343,6 +1354,8 @@ class Brain:
                     and target["sender_id"] not in self._our_accounts
                     and not target.get("from_self"),
                     react=react,
+                    preset=self._preset(bot),
+                    model=provider.config.model,
                 )
             terms = [term for term, _ in glossary]
             if answering:

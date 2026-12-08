@@ -211,6 +211,16 @@ async def test_eleven_aliases_with_duplicates_are_ten(world: World) -> None:
     assert len(world.bot(WHALE).aliases) == 10
 
 
+async def test_how_often_she_may_speak_in_an_hour(world: World) -> None:
+    listed = next(b for b in (await world.http.get("/api/bots")).json() if b["id"] == WHALE)
+    assert listed["hourly_limit"] == 30
+    assert (await world.patch_bot(WHALE, {"hourly_limit": 60})).status_code == 200
+    assert world.bot(WHALE).hourly_limit == 60
+    for wrong in (0, 301, "60", 1.5):
+        assert (await world.patch_bot(WHALE, {"hourly_limit": wrong})).status_code == 422
+    assert world.bot(WHALE).hourly_limit == 60
+
+
 async def test_model_assignment(world: World) -> None:
     assert (await world.patch_bot("qq:404", {"name": "x"})).status_code == 404
     unknown = await world.patch_bot(WHALE, {"provider_id": "nope"})

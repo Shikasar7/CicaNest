@@ -9,7 +9,19 @@
 
 const fs = require('node:fs')
 const path = require('node:path')
-const { app, BrowserWindow, Menu, Notification, dialog, ipcMain, nativeImage, powerMonitor, session, shell } = require('electron')
+const {
+  app,
+  BrowserWindow,
+  Menu,
+  Notification,
+  clipboard,
+  dialog,
+  ipcMain,
+  nativeImage,
+  powerMonitor,
+  session,
+  shell,
+} = require('electron')
 
 const { bundledBackend, loadConfig, readConnection, remoteOrigin } = require('./config')
 const { prepareHome } = require('./local-setup')
@@ -33,6 +45,7 @@ const { ExecutorStore } = require('./executor/store')
 const { Confirmations } = require('./executor/confirm')
 const { Theme } = require('./theme')
 const { debugAllowed } = require('./debug-gate')
+const { attachEditMenu } = require('./edit-menu')
 
 // The profile folder first: the saved connection (local or remote) lives in it.
 const startup = loadConfig()
@@ -854,6 +867,7 @@ function run() {
   app.on('web-contents-created', (_event, contents) => {
     contents.on('will-attach-webview', (event) => event.preventDefault())
     theme.attach(contents)
+    attachEditMenu(contents, clipboard)
   })
 
   app.whenReady().then(async () => {

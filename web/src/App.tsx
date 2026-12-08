@@ -81,7 +81,7 @@ const PAGES: PageDef[] = [
   { hash: '#/', label: '首页', Icon: House, Page: Overview },
   { hash: '#/chat', label: '聊天', Icon: MessageCircleHeart, Page: Chat },
   { hash: '#/bots', label: '伙伴', Icon: SquareUserRound, Page: Bots, group: '伙伴' },
-  { hash: '#/personas', label: '人设和语气', Icon: IdCard, Page: Character, group: '伙伴', aliases: ['#/tones'] },
+  { hash: '#/personas', label: '人设和语气', Icon: IdCard, Page: Character, group: '伙伴', aliases: ['#/tones', '#/presets'] },
   { hash: '#/memories', label: '记忆', Icon: Brain, Page: Memories, group: '伙伴' },
   { hash: '#/looks', label: '形象', Icon: Shirt, Page: LooksPage, group: '伙伴' },
   { hash: '#/stickers', label: '表情包', Icon: Smile, Page: Stickers, group: '伙伴' },

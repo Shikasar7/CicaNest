@@ -87,7 +87,7 @@ async def test_a_request_in_geminis_own_words_and_its_answer() -> None:
         },
     ]
     assert body["generationConfig"] == {
-        "maxOutputTokens": 200,
+        "maxOutputTokens": 200 + 2048,  # the thoughts count too: room for them on top of the words
         "thinkingConfig": {"thinkingLevel": "low"},
         "temperature": 0.8,
     }
@@ -106,6 +106,7 @@ async def test_gemini_2_thinks_to_a_budget_and_a_cut_answer_says_so() -> None:
     await provider.aclose()
     assert completion.cut is True
     assert bodies[0]["generationConfig"]["thinkingConfig"] == {"thinkingBudget": 8192}
+    assert bodies[0]["generationConfig"]["maxOutputTokens"] == 50 + 8192
 
 
 @pytest.mark.parametrize(

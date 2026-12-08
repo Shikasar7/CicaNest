@@ -18,7 +18,8 @@ from nest.api.text import has_bad_chars
 from nest.core.events import ChannelInfo, ChannelRef
 from nest.core.groups import is_desk_group
 from nest.core.speech import split_ref
-from nest.storage.bots import MAX_REPLY_LINES, UNSET
+from nest.storage.bots import HOURLY_LIMIT_MAX, MAX_REPLY_LINES, UNSET
+from nest.storage.messages import EDIT_MAX, NOTE_MAX
 from nest.storage.tones import ToneRepo
 
 log = logging.getLogger(__name__)
@@ -48,6 +49,10 @@ class BotPatch(BaseModel):
     backup_provider_id: str | None = None
     task_provider_id: str | None = None  # 做事模型
     voice: Annotated[str, Field(max_length=260)] | None = None  # "<service>:<voice id>"; "" removes it
+    # 每小时最多说几次: in all her places together
+    hourly_limit: Annotated[int, Field(strict=True, ge=1, le=HOURLY_LIMIT_MAX)] | None = None
+    # 聊天预设 (nest.core.presets): null, none (her chats put together as always)
+    chat_preset_id: Annotated[int, Field(strict=True, ge=1)] | None = None
 
 
 class ChannelPatch(BaseModel):
@@ -175,6 +180,8 @@ async def bots(request: Request) -> list[dict[str, Any]]:
                 "provider": provider.health_view() if provider else None,
                 "backup_provider_id": bot.backup_provider_id,
                 "task_provider_id": bot.task_provider_id,
+                "hourly_limit": bot.hourly_limit,
+                "chat_preset_id": bot.chat_preset_id,
                 "today": today.get(bot.id, {}),
                 # The overview's speech bubble: the recent-activity feed may not reach back that far.
                 "last_line": last_lines.get(bot.id),
@@ -227,14 +234,17 @@ async def update_bot(request: Request, bot_id: str, patch: BotPatch) -> dict[str
         provider_sent = "provider_id" in patch.model_fields_set
         backup_sent = "backup_provider_id" in patch.model_fields_set
         task_sent = "task_provider_id" in patch.model_fields_set
+        preset_sent = "chat_preset_id" in patch.model_fields_set
         if (
             patch.mode is None
             and patch.name is None
             and patch.aliases is None
             and patch.voice is None
+            and patch.hourly_limit is None
             and not provider_sent
             and not backup_sent
             and not task_sent
+            and not preset_sent
         ):
             raise _invalid("没有要改的内容")
         bot = state.brain.bots.get(bot_id)
@@ -262,6 +272,12 @@ async def update_bot(request: Request, bot_id: str, patch: BotPatch) -> dict[str
             and (has_bad_chars(worker) or await state.repo.get_provider(worker) is None)
         ):
             raise HTTPException(status_code=400, detail="没有这个做事模型")
+        if (
+            preset_sent
+            and patch.chat_preset_id is not None
+            and patch.chat_preset_id not in state.brain.presets
+        ):
+            raise HTTPException(status_code=400, detail="没有这个聊天预设")
         # Judged on the result: going live, or switching the model of a live bot, needs a model that
         # loaded. A name or alias edit of a live bot whose model is broken is still allowed.
         mode = patch.mode or bot.mode
@@ -277,6 +293,8 @@ async def update_bot(request: Request, bot_id: str, patch: BotPatch) -> dict[str
             task_provider_id=worker if task_sent else UNSET,
             mode=patch.mode,
             voice=_voice(patch.voice) if patch.voice is not None else None,
+            hourly_limit=patch.hourly_limit,
+            chat_preset_id=patch.chat_preset_id if preset_sent else UNSET,
         )
         await state.brain.load()
         state.broadcaster.publish("bots", {"bot_id": bot_id})
@@ -556,14 +574,22 @@ async def groups(request: Request) -> list[dict[str, Any]]:
     return sorted(merged.values(), key=lambda g: -(g["last_message_at"] or 0))
 
 
-@router.get("/groups/{key}/timeline")
-async def timeline(request: Request, key: str, limit: int = Query(80, ge=1, le=300)) -> dict[str, Any]:
-    """Messages as seen by one of our accounts in the group, plus every bot's decisions there."""
-    state = request.app.state
-    members = [c for c in await state.store.channels() if group_key(c) == key]
+async def _place(request: Request, key: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """The channels of one place (`group_key`), and the one the console shows it through (most messages)."""
+    members = [c for c in await request.app.state.store.channels() if group_key(c) == key]
     if not members:
         raise HTTPException(status_code=404, detail="没有这个群")
-    viewer = max(members, key=lambda c: c["message_count"])
+    return members, max(members, key=lambda c: c["message_count"])
+
+
+@router.get("/groups/{key}/timeline")
+async def timeline(request: Request, key: str, limit: int = Query(80, ge=1, le=300)) -> dict[str, Any]:
+    """Messages as seen by one of our accounts in the group, plus every bot's decisions there, and what the
+    companions read of it (上下文管理): `topic_from` (the 新话题's first message, or null), `window_from`
+    (the oldest message still in their context window, or null), `note` (a private chat's note of older
+    talk)."""
+    state = request.app.state
+    members, viewer = await _place(request, key)
     messages = await state.store.recent(viewer["id"], limit=limit)
     since = messages[0]["sent_at"] if messages else None
     decisions = await state.repo.decisions([c["id"] for c in members], limit=limit * 3)
@@ -577,4 +603,112 @@ async def timeline(request: Request, key: str, limit: int = Query(80, ge=1, le=3
         "channel_ids": [c["id"] for c in members],
         "messages": messages,
         "decisions": [d | {"bot_name": names.get(d["bot_id"], d["bot_id"])} for d in decisions],
+        **await _context_view(request, viewer),
     }
+
+
+async def _context_view(request: Request, viewer: dict[str, Any]) -> dict[str, Any]:
+    state = request.app.state
+    window = await state.store.heard(viewer["id"], limit=state.brain.policy.context_messages)
+    note, _ = await state.store.memory(viewer["id"]) if viewer["kind"] == "private" else ("", 0)
+    return {
+        "topic_from": await state.store.topic_from(viewer["id"]),
+        "window_from": window[0]["id"] if window else None,
+        "note": note,
+    }
+
+
+TYPED = "\n\t"  # what typed words may have beyond printable characters: line breaks and tabs
+
+
+class MessageEdit(BaseModel):
+    """上下文管理 on one message: new words for it (改), or whether the companions read it (不让她们看到)."""
+
+    model_config = ConfigDict(extra="forbid")
+    text: Annotated[str, Field(max_length=EDIT_MAX)] | None = None
+    hidden: bool | None = None
+
+
+@router.patch("/messages/{message_id}")
+async def edit_message(request: Request, message_id: int, body: MessageEdit) -> dict[str, Any]:
+    """Change a message in nest's own log, in every copy our accounts have of it: what was already sent on
+    a platform stays as it was there. The companions read the change from their next answer on."""
+    state = request.app.state
+    if body.text is None and body.hidden is None:
+        raise HTTPException(status_code=422, detail="没有要改的")
+    if await state.store.message(message_id) is None:
+        raise HTTPException(status_code=404, detail="没有这条消息")
+    rows: list[dict[str, Any]] = []
+    if body.text is not None:
+        text = body.text.strip()
+        if not text:
+            raise HTTPException(status_code=422, detail="改成空的不如不让她们看到")
+        if has_bad_chars(text, allow=TYPED):
+            raise HTTPException(status_code=422, detail="有不能用的字符")
+        rows = await state.store.edit(message_id, text)
+    if body.hidden is not None:
+        rows = await state.store.set_hidden(message_id, body.hidden)
+    for row in rows:
+        state.broadcaster.publish("edited", row)
+    return {"ok": True, "messages": rows}
+
+
+class TopicStart(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    message_id: int | None
+
+
+@router.put("/groups/{key}/topic")
+async def start_topic(request: Request, key: str, body: TopicStart) -> dict[str, Any]:
+    """新话题: the companions read this place from that message on (null: all of it again). A private chat's
+    note of older talk is cleared with it."""
+    state = request.app.state
+    members, viewer = await _place(request, key)
+    if body.message_id is not None:
+        row = await state.store.message(body.message_id)
+        if row is None or row["channel_id"] not in {c["id"] for c in members}:
+            raise HTTPException(status_code=404, detail="没有这条消息")
+    await state.store.start_topic(body.message_id, [c["id"] for c in members])
+    return {"ok": True, **await _context_view(request, viewer)}
+
+
+async def _channel(request: Request, channel_id: int) -> dict[str, Any]:
+    channel = next((c for c in await request.app.state.store.channels() if c["id"] == channel_id), None)
+    if channel is None:
+        raise HTTPException(status_code=404, detail="没有这个聊天")
+    return channel
+
+
+@router.get("/channels/{channel_id}/context")
+async def channel_context(request: Request, channel_id: int) -> dict[str, Any]:
+    """What the companions read of one chat (the chat window's 上下文管理): as the timeline gives it."""
+    return {"ok": True, **await _context_view(request, await _channel(request, channel_id))}
+
+
+@router.put("/channels/{channel_id}/topic")
+async def channel_topic(request: Request, channel_id: int, body: TopicStart) -> dict[str, Any]:
+    """新话题 from the chat window: the same as from 消息记录, for the place this chat is in."""
+    channel = await _channel(request, channel_id)
+    await start_topic(request, group_key(channel), body)
+    return {"ok": True, **await _context_view(request, channel)}
+
+
+class NoteEdit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    note: Annotated[str, Field(max_length=NOTE_MAX)]
+
+
+@router.put("/groups/{key}/note")
+async def edit_note(request: Request, key: str, body: NoteEdit) -> dict[str, Any]:
+    """A private chat's note of older talk, by hand ('' clears it: she no longer has that talk). The
+    messages it covers stay covered: the note is not written again from them."""
+    state = request.app.state
+    _, viewer = await _place(request, key)
+    if viewer["kind"] != "private":
+        raise HTTPException(status_code=409, detail="群聊没有旧聊天的笔记")
+    note = body.note.strip()
+    if has_bad_chars(note, allow=TYPED):
+        raise HTTPException(status_code=422, detail="有不能用的字符")
+    _, upto = await state.store.memory(viewer["id"])
+    await state.store.remember(viewer["id"], note, upto)
+    return {"ok": True, **await _context_view(request, viewer)}

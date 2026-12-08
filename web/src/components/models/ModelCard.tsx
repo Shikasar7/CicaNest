@@ -11,7 +11,7 @@ import { sendJson, type BotMode, type Ok, type ProviderTestResult, type Provider
 import { useDraft, useEditFocus } from '@/lib/drafts'
 import { formatAgo, formatLatency } from '@/lib/format'
 import { useLive } from '@/lib/live'
-import { CODEX_AUTH_FILE, EFFORT_LABEL, effortOf, kindLabel } from '@/lib/models'
+import { CODEX_AUTH_FILE, EFFORT_LABEL, KIND_OPTIONS, effortOf, kindLabel } from '@/lib/models'
 
 const MODE_LABEL: Record<BotMode, string> = { observe: '只看不说', live: '正式发言', paused: '已暂停' }
 
@@ -67,7 +67,7 @@ function OptionRows({ provider }: { provider: ProviderView }) {
           <Stored value={options.timeout} unit=" 秒" />
         )}
       </Row>
-      {provider.kind === 'openai_chat' && (
+      {(KIND_OPTIONS[provider.kind]?.includes('temperature') ?? false) && (
         <Row label="温度">
           {options.temperature === undefined ? (
             <span className="text-muted-foreground">模型默认</span>
@@ -82,7 +82,7 @@ function OptionRows({ provider }: { provider: ProviderView }) {
       {provider.kind === 'anthropic' && (
         <Row label="密钥请求头">{options.auth_header === 'bearer' ? 'Authorization: Bearer' : 'x-api-key'}</Row>
       )}
-      {(provider.kind === 'anthropic' || provider.kind === 'gemini') && (
+      {(KIND_OPTIONS[provider.kind]?.includes('effort') ?? false) && (
         <Row label="思考档">{EFFORT_LABEL[effortOf(options.effort)]}</Row>
       )}
       {provider.kind === 'anthropic' && <Row label="联网搜索">{options.web_search === true ? '开' : '关'}</Row>}

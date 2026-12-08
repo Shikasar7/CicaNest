@@ -15,6 +15,8 @@ ACTIVITIES = ("mentions", "occasional", "active")
 STICKER_MODES = ("off", "trial", "on")
 MAX_REPLY_LINES = 5  # 一次最多发 goes up to this
 MODES = ("observe", "live", "paused")
+HOURLY_LIMIT = 30  # 每小时最多说几次 for a new bot (and every bot from before it could be set)
+HOURLY_LIMIT_MAX = 300
 SPOKEN = ("would_reply", "replied")  # outcomes that count as the bot saying something
 
 
@@ -101,6 +103,8 @@ class BotConfig:
     voice: str = ""  # 发语音: "<service>:<voice id>"
     backup_provider_id: str | None = None  # 备用模型: speaks when the bot's own model cannot
     task_provider_id: str | None = None  # 做事模型: her tasks and routines run on it (None: her own model)
+    hourly_limit: int = HOURLY_LIMIT  # 每小时最多说几次, in all her places together
+    chat_preset_id: int | None = None  # 聊天预设 (nest.core.presets): None, her chats put together as always
 
 
 @dataclass(frozen=True, slots=True)
@@ -540,6 +544,8 @@ class BotRepo:
         task_provider_id: str | _Unset | None = UNSET,
         mode: str | None = None,
         voice: str | None = None,
+        hourly_limit: int | None = None,
+        chat_preset_id: int | _Unset | None = UNSET,
     ) -> bool:
         """Change only the given fields (provider_id=None clears the model). A plain UPDATE: an INSERT OR
         REPLACE would delete the row and fire the ON DELETE actions. False when there is no such bot."""
@@ -560,6 +566,10 @@ class BotRepo:
             columns["mode"] = mode
         if voice is not None:
             columns["voice"] = voice
+        if hourly_limit is not None:
+            columns["hourly_limit"] = hourly_limit
+        if chat_preset_id is not UNSET:
+            columns["chat_preset_id"] = chat_preset_id
         columns["updated_at"] = time.time()
         assignments = ", ".join(f"{column} = ?" for column in columns)
         async with self.db.transaction() as conn:
@@ -677,7 +687,8 @@ class BotRepo:
     async def bots(self) -> list[BotConfig]:
         rows = await self.db.fetchall(
             """SELECT b.id, b.account_id, a.self_id, a.platform, b.name, b.aliases, b.provider_id, b.mode,
-                      b.voice, b.backup_provider_id, b.task_provider_id
+                      b.voice, b.backup_provider_id, b.task_provider_id, b.hourly_limit,
+                      b.chat_preset_id
                FROM bots b JOIN accounts a ON a.id = b.account_id WHERE b.deleted_at IS NULL
                ORDER BY b.created_at, b.id"""
         )
@@ -744,6 +755,8 @@ class BotRepo:
                     voice=row["voice"],
                     backup_provider_id=row["backup_provider_id"],
                     task_provider_id=row["task_provider_id"],
+                    hourly_limit=row["hourly_limit"],
+                    chat_preset_id=row["chat_preset_id"],
                 )
             )
         return configs

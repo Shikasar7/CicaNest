@@ -62,7 +62,7 @@ export function sameForm(a: ModelFormState, b: ModelFormState): boolean {
 /** Switch kind, dropping the values the new kind does not use (switching back does not bring them back). */
 export function withKind(form: ModelFormState, kind: ProviderKind): ModelFormState {
   if (kind === form.kind) return form
-  const allowed = KIND_OPTIONS[kind]
+  const allowed = KIND_OPTIONS[kind] ?? []
   const next: ModelFormState = { ...form, kind }
   if (!allowed.includes('temperature')) next.temperature = ''
   if (!allowed.includes('extra_body')) next.extra_body = ''
@@ -187,7 +187,7 @@ export function checkForm(
   const proxy = checkProxy(form.proxy)
   if (proxy) errors.proxy = proxy
 
-  const allowed = KIND_OPTIONS[form.kind]
+  const allowed = KIND_OPTIONS[form.kind] ?? []
   const options: ProviderOptions = {}
   const proxyValue = normalizeProxy(form.proxy)
   if (proxyValue) options.proxy = proxyValue

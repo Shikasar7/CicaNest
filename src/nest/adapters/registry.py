@@ -33,6 +33,8 @@ from nest.adapters.discord.adapter import DiscordAdapter
 from nest.adapters.discord.probe import check_proxy
 from nest.adapters.discord.probe import probe as probe_discord
 from nest.adapters.onebot11.adapter import OneBotAdapter
+from nest.adapters.qqbot.adapter import QQBotAdapter
+from nest.adapters.qqbot.probe import probe as probe_qqbot
 from nest.adapters.slack.adapter import SlackAdapter
 from nest.adapters.slack.probe import check_tokens as check_slack_tokens
 from nest.adapters.slack.probe import probe as probe_slack
@@ -165,6 +167,27 @@ def _wecom_refs(bot_id: str) -> dict[str, str]:
     if slug != bot_id:
         slug += "_" + hashlib.sha256(bot_id.encode()).hexdigest()[:8]
     return {"secret": f"NEST_WECOM_{slug}_SECRET"}
+
+
+def _qqbot(
+    account: Account, secrets: SecretReader, on_status: StatusSink, backfill: BackfillSource
+) -> Adapter:
+    return QQBotAdapter(
+        account=account.self_id,
+        secret=secrets.get(account.refs.get("secret", "")),
+        name=account.name,
+        on_status=on_status,
+    )
+
+
+APP_ID = re.compile(r"[1-9][0-9]{4,15}")
+
+
+def _clean_qqbot(fields: Mapping[str, str]) -> dict[str, str]:
+    app_id = fields.get("app_id", "").strip()
+    if app_id and not APP_ID.fullmatch(app_id):
+        raise ValueError("AppID 是一串数字，到 QQ 开放平台的「开发设置」再复制一遍")
+    return {**fields, "app_id": app_id, "secret": fields.get("secret", "").strip()}
 
 
 async def _probe_qq(fields: Mapping[str, str]) -> Probed:
@@ -306,6 +329,31 @@ PLATFORMS: dict[str, PlatformSpec] = {
         refs=_wecom_refs,
         clean=_clean_wecom,
         probe_kicks=True,
+    ),
+    "qqbot": PlatformSpec(
+        key="qqbot",
+        label="QQ 官方机器人",
+        capabilities=QQBotAdapter.capabilities,
+        fields=(
+            FormField(
+                "app_id",
+                "AppID",
+                required=True,
+                identity=True,
+                hint="QQ 开放平台（q.qq.com）机器人的「开发设置」页；事件订阅选 WebSocket，IP 白名单不要设",
+            ),
+            FormField("secret", "AppSecret", secret=True, required=True, hint="同一页生成，只显示一次"),
+        ),
+        # An openid: what QQ calls a person to this bot. Not a QQ number; seen once they message the bot.
+        user_id=re.compile(r"[A-Za-z0-9_-]{16,64}"),
+        user_label="QQ 机器人用户 openid",
+        user_error="要填对方的 openid（一长串字母数字），不是 QQ 号："
+        "对方私聊过机器人以后，「消息记录」里能看到",
+        place=("QQ 群", "QQ 私聊"),
+        build=_qqbot,
+        probe=probe_qqbot,
+        refs=lambda self_id: {"secret": f"NEST_QQBOT_{self_id}_SECRET"},
+        clean=_clean_qqbot,
     ),
 }
 

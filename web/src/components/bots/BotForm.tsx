@@ -5,9 +5,11 @@ import {
   ONE_CHAR,
   aliasProblem,
   botForm,
+  hourlyLimitProblem,
   nameProblem,
   parseAliases,
   sameList,
+  HOURLY_LIMIT_MAX,
   type BotFormState,
 } from '@/components/bots/shared'
 import { Field } from '@/components/Field'
@@ -18,6 +20,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { sendJson, type Bot, type BotPatch, type Ok, type ProviderView } from '@/lib/api'
 import { CHANGED_ELSEWHERE, type Draft } from '@/lib/drafts'
 import { charCount, editKeys } from '@/lib/forms'
+import { usePresets } from '@/lib/live'
 import { kindLabel } from '@/lib/models'
 import { cn } from '@/lib/utils'
 
@@ -89,6 +92,14 @@ export function BotForm({
   const backupChanged = backupId !== (bot.backup_provider_id ?? null)
   const taskId = form.taskId || null
   const taskChanged = taskId !== (bot.task_provider_id ?? null)
+  const presets = usePresets().data
+  const canPreset = bot.chat_preset_id !== undefined // an older nest has no 聊天预设
+  const presetId = form.presetId ? Number(form.presetId) : null
+  const presetChanged = canPreset && presetId !== (bot.chat_preset_id ?? null)
+  const canLimit = bot.hourly_limit != null // an older nest has no 每小时最多说几次
+  const hourlyLimit = Number(form.hourlyLimit.trim())
+  const hourlyChanged = canLimit && form.hourlyLimit.trim() !== String(bot.hourly_limit)
+  const hourlyError = hourlyChanged ? hourlyLimitProblem(form.hourlyLimit) : null
   // Only what is sent is checked, so an old value set from the command line never blocks another change.
   const nameError = nameChanged ? nameProblem(form.name) : null
   const aliasErrors = aliasesTouched ? aliases.map(aliasProblem) : []
@@ -113,13 +124,15 @@ export function BotForm({
     if (providerChanged) body.provider_id = providerId
     if (backupChanged) body.backup_provider_id = backupId
     if (taskChanged) body.task_provider_id = taskId
+    if (hourlyChanged) body.hourly_limit = hourlyLimit
+    if (presetChanged) body.chat_preset_id = presetId
     if (Object.keys(body).length === 0) {
       draft.clear()
       return
     }
     setTried(true)
     setServerError('')
-    if (nameError || aliasError) {
+    if (nameError || aliasError || hourlyError) {
       setBlocked((n) => n + 1)
       return
     }
@@ -273,6 +286,49 @@ export function BotForm({
           </NativeSelect>
         )}
       </Field>
+      {canPreset && (
+        <Field
+          label="聊天预设"
+          hint="像酒馆那样按预设组装发给模型的内容（私聊和群聊）；在「人设和语气 → 聊天预设」里导入和编辑。不用预设就和以前一样"
+        >
+          {(control) => (
+            <NativeSelect
+              {...control}
+              className="w-full"
+              value={form.presetId}
+              onChange={(e) => update({ presetId: e.target.value })}
+            >
+              <option value="">不用预设</option>
+              {form.presetId && !presets?.some((p) => String(p.id) === form.presetId) && (
+                <option value={form.presetId}>{presets ? '（已删除的预设）' : '读取中…'}</option>
+              )}
+              {(presets ?? []).map((p) => (
+                <option key={p.id} value={String(p.id)}>
+                  {p.name}
+                </option>
+              ))}
+            </NativeSelect>
+          )}
+        </Field>
+      )}
+      {canLimit && (
+        <Field
+          label="每小时最多说几次"
+          hint={`所有群和私聊加起来，一小时内最多回几次（一次分几条发也算一次），到了就先不说话；1–${HOURLY_LIMIT_MAX}，默认 30`}
+          error={hourlyError ?? undefined}
+        >
+          {(control) => (
+            <Input
+              {...control}
+              className="w-28"
+              value={form.hourlyLimit}
+              inputMode="numeric"
+              autoComplete="off"
+              onChange={(e) => update({ hourlyLimit: e.target.value })}
+            />
+          )}
+        </Field>
+      )}
       {serverError && (
         <p role="alert" className="text-sm text-destructive">
           {serverError}

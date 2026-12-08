@@ -508,7 +508,7 @@ class OutreachKeeper:
         channel = bot.channels.get(view) if view is not None else None
         if channel is None:
             return 0
-        rows = await self.brain.store.recent(channel.channel_id, limit=CONTEXT)
+        rows = await self.brain.store.heard(channel.channel_id, limit=CONTEXT)
         ask = TOGETHER_ASK.format(
             others="、".join(b.name for b, _ in others),
             room=room,

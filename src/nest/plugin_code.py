@@ -31,8 +31,8 @@ log = logging.getLogger(__name__)
 
 KIND = re.compile(r"[a-z][a-z0-9_]{1,30}")
 BUILTIN_KINDS = ("openai_chat", "openai_responses", "anthropic", "gemini", "codex")
-BUILTIN_PLATFORMS = ("qq", "discord", "telegram", "slack", "wecom", "desk")
-GENERIC_OPTIONS = ("proxy", "timeout", "temperature", "extra_body")
+BUILTIN_PLATFORMS = ("qq", "discord", "telegram", "slack", "wecom", "qqbot", "desk")
+GENERIC_OPTIONS = ("proxy", "timeout", "temperature", "effort", "extra_body")
 
 
 @dataclass(frozen=True)
@@ -43,6 +43,7 @@ class ModelKind:
     options: tuple[str, ...]
     tools: bool  # its provider can call tools (complete with tools / run, and converse)
     plugin: str
+    list_models: Callable[..., Any] | None = None
 
 
 # kind -> what a plugin registered; read by nest.llm.runtime and nest.api.routes_models
@@ -70,6 +71,7 @@ class PluginApi:
         build: Callable[[Any, Any], Any],
         options: tuple[str, ...] = ("proxy", "timeout", "extra_body"),
         tools: bool = False,
+        list_models: Callable[..., Any] | None = None,
     ) -> None:
         if not KIND.fullmatch(kind) or kind in BUILTIN_KINDS or kind in MODEL_KINDS:
             raise PluginCodeError(f"模型种类名 {kind!r} 不能用（要小写字母开头，不能和已有的重名）")
@@ -77,7 +79,13 @@ class PluginApi:
         if unknown:
             raise PluginCodeError(f"模型种类只能用这些设置：{'、'.join(GENERIC_OPTIONS)}")
         MODEL_KINDS[kind] = ModelKind(
-            kind, str(label)[:40] or kind, build, tuple(options), bool(tools), self.plugin
+            kind,
+            str(label)[:40] or kind,
+            build,
+            tuple(options),
+            bool(tools),
+            self.plugin,
+            list_models,
         )
         self.added.append(f"模型种类 {label}（{kind}）")
 

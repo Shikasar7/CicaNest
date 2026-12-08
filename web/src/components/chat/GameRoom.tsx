@@ -413,6 +413,11 @@ export function GameRoom({
   useEffect(
     () =>
       subscribe((item) => {
+        if (item.kind === 'edited') {
+          const changed = item.message
+          if (changed.channel_id === channel) setMessages((current) => current.map((m) => (m.id === changed.id ? changed : m)))
+          return
+        }
         if (item.kind !== 'message' && item.kind !== 'recall') return
         const message = item.message
         if (message.channel_id !== channel) return

@@ -992,7 +992,7 @@ class GameKeeper:
             choices = await self._stickers(live, chat)
             offered = [self.brain.stickers.describe_choice(s) for s in choices] if choices else []
             listed = "\n".join(f"[表情{n}] {text}" for n, text in enumerate(offered, 1))
-            rows = await self.brain.store.recent(chat.channel_id, limit=6)
+            rows = await self.brain.store.heard(chat.channel_id, limit=6)
             moves, her = game["moves"], game["her_color"]
             ends = ENDS[game["kind"]]
             said = (

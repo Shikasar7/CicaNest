@@ -565,3 +565,34 @@ async def test_codex_says_so_when_no_picture_comes_back(tmp_path: Path) -> None:
 
 def test_a_codex_prompt_without_a_system_message_is_not_held_to_one_sentence() -> None:
     assert "一句" not in INSTRUCTIONS  # 表情 descriptions are JSON, 截图读字 many lines
+
+
+async def test_a_plugins_kind_of_model_lists_its_models_its_own_way_or_googles() -> None:
+    from nest import plugin_code
+
+    seen: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        if "/openai/" in seen["url"]:
+            return httpx.Response(200, json={"object": "list", "data": [{"id": "models/gemini-x"}]})
+        return httpx.Response(200, json={"models": [{"name": "models/gemini-y"}]})
+
+    async def own(base_url: str, key: str, **_: object) -> list[str]:
+        return [f"{base_url}|{key}"]
+
+    kind = plugin_code.ModelKind
+    build = lambda config, key: None  # noqa: E731
+    plugin_code.MODEL_KINDS["listing"] = kind("listing", "自带列表", build, (), False, "t", own)
+    plugin_code.MODEL_KINDS["geminiish"] = kind("geminiish", "像 Gemini", build, (), False, "t")
+    try:
+        assert await list_models("listing", "https://x.example", "k") == ["https://x.example|k"]
+        google = "https://generativelanguage.googleapis.com/v1beta"
+        assert await list_models("geminiish", google, "k", transport=mock(handler)) == ["gemini-y"]
+        assert seen["url"].startswith(f"{google}/models")
+        # A built-in OpenAI kind at Google's OpenAI-compatible address still lists the OpenAI way.
+        names = await list_models("openai_chat", f"{google}/openai/", "k", transport=mock(handler))
+        assert names == ["models/gemini-x"] and seen["url"] == f"{google}/openai/models"
+    finally:
+        plugin_code.MODEL_KINDS.pop("listing", None)
+        plugin_code.MODEL_KINDS.pop("geminiish", None)

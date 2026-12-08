@@ -14,6 +14,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any
 
+from nest.core.presets import ChatPreset, Macros, Turn, assemble
 from nest.core.tones import BUILTIN_BY_KEY, DEFAULT_ANSWER, PERSONA, Tone, answer_rules, reminder
 from nest.llm.base import ChatMessage
 
@@ -240,13 +241,17 @@ def build_prompt(
     life: str = "",
     for_all: bool = False,
     react: str = "",
+    preset: ChatPreset | None = None,
+    model: str = "",
 ) -> list[ChatMessage]:
     """`stickers`: what the bot may send, numbered from 1 in this order (表情包); `glossary`: the group's
     terms that occur in these messages (黑话); `tone`: how it talks (语气; None or 跟人设走: as the persona
     says); `voice`: it may speak a reply (发语音), `sing`: and was asked to sing; `reply_lines`: how many
     lines this reply may have (一次最多发, 分条频率); `people`: what it remembers of who is talking (长期记忆,
     nest.core.memory); `for_all`: the user spoke to their whole 桌面群 and this bot takes it; `react`: what
-    she is told about 表情回应 (nest.core.reactions.hint). Without them the prompt is the plain one."""
+    she is told about 表情回应 (nest.core.reactions.hint). Without them the prompt is the plain one.
+    `preset`: the companion's 聊天预设 (nest.core.presets): the same pieces laid out its way, the earlier
+    chat as turns; `model`: what its {{model}} says."""
     rules = RULES.format(lines=_lines_rule(reply_lines), place=place)
     system = (persona.strip() or f"你是群里的{bot_name}。") + "\n" + rules + _manner(tone)
     if glossary:
@@ -254,13 +259,20 @@ def build_prompt(
             f"- {term}：{meaning}" for term, meaning in glossary
         )
     batch = list(batch)
-    lines = [render(row, bot_name=bot_name, peers=peers, called=called) for row in _earlier(context)]
+    earlier = _earlier(context)
+    lines = (
+        []
+        if preset is not None
+        else [render(row, bot_name=bot_name, peers=peers, called=called) for row in earlier]
+    )
     fresh = [render(row, bot_name=bot_name, peers=peers, called=called) for row in _new(batch)]
     parts = [people] if people else []
     if life:  # a 桌面群 (nest.core.life): never a QQ group
         parts.append(life)
+    background = list(parts)
     if lines:
         parts.append("之前的聊天：\n" + "\n".join(lines))
+    fresh_at = len(parts)
     parts.append("新消息：\n" + "\n".join(fresh))
     if called:
         parts.append("这批消息点到你了。")
@@ -285,7 +297,50 @@ def build_prompt(
         parts.insert(-1, SING_HINT if sing else VOICE_HINT)
     if tone is not None and (said := reminder(tone, answer=False)):
         parts.insert(-1, said)
+    if preset is not None:
+        return assemble(
+            preset,
+            system=system,
+            background="\n\n".join(background),
+            history=[
+                Turn("assistant", _said(row))
+                if _hers(row)
+                else Turn("user", render(row, bot_name=bot_name, peers=peers, called=called))
+                for row in earlier
+            ],
+            last="\n\n".join(parts[fresh_at:]),
+            macros=_macros(bot_name, persona, [*earlier, *batch], model, group=True),
+        )
     return [ChatMessage("system", system), ChatMessage("user", "\n\n".join(parts))]
+
+
+def _hers(row: dict[str, Any]) -> bool:
+    """Said by her (not by the account while it was another character)."""
+    return bool(row.get("from_self")) and not row.get("said_as")
+
+
+def _said(row: dict[str, Any]) -> str:
+    """Her own message as her turn in a 聊天预设's chat: what she said, without her name in front."""
+    text = " ".join(str(row.get("text") or "").split())[: _room(row, 500)] or "[非文本]"
+    recalled = "（已撤回）" if row.get("recalled_at") else ""
+    return f"{text}{recalled}{row.get('reacted') or ''}"
+
+
+def _macros(bot_name: str, persona: str, rows: list[dict[str, Any]], model: str, *, group: bool) -> Macros:
+    """What a 聊天预设's {{user}}, {{lastUserMessage}}… stand for: {{user}} is the last one who spoke to her
+    (in a group with nobody yet, 大家)."""
+    theirs = [r for r in rows if not r.get("from_self")]
+    mine = [r for r in rows if _hers(r)]
+    return Macros(
+        char=bot_name,
+        user=str(theirs[-1].get("sender_name") or "") if theirs else ("大家" if group else "你"),
+        persona=persona,
+        last_user=str(theirs[-1].get("text") or "") if theirs else "",
+        last_char=str(mine[-1].get("text") or "") if mine else "",
+        last=str(rows[-1].get("text") or "") if rows else "",
+        group="、".join(dict.fromkeys(str(r.get("sender_name") or "") for r in theirs)) if group else "",
+        model=model,
+    )
 
 
 def _lines_rule(lines: int) -> str:
@@ -358,6 +413,8 @@ def build_private_prompt(
     life: str = "",
     bubbles: bool = False,
     react: str = "",
+    preset: ChatPreset | None = None,
+    model: str = "",
 ) -> list[ChatMessage]:
     """A private chat: everything the other person says is to the bot, so nothing is marked as calling it.
     `memory`: what older talk came to (nest.core.brain._remember); `people`: what it remembers of them
@@ -366,7 +423,8 @@ def build_private_prompt(
     `now`: she is told the time, and long pauses in the talk are marked (「（过了 3 小时）」);
     None: neither. `stickers`: the 表情包 she may send here (the desk chat), numbered from 1. `life`: what
     she is doing in the 小窝 (nest.core.life). `bubbles`: short lines are shown as messages of their own
-    (the desk chat). `react`: what she is told about 表情回应 (nest.core.reactions.hint)."""
+    (the desk chat). `react`: what she is told about 表情回应 (nest.core.reactions.hint). `preset`: the
+    companion's 聊天预设 (nest.core.presets), the earlier chat as turns; `model`: what its {{model}} says."""
     rules = PRIVATE_RULES.format(place=place) + (BUBBLES_HINT if bubbles else "")
     system = (persona.strip() or f"你是{bot_name}。") + "\n" + rules + _manner(tone)
 
@@ -389,15 +447,33 @@ def build_private_prompt(
             out.append(show(row))
         return out
 
-    lines = shown(_earlier(context))
+    def turns(rows: Iterable[dict[str, Any]]) -> list[Turn]:
+        """The chat as turns of a 聊天预设, one a message: hers as hers; a long pause before the user's
+        message in front of it, before hers as a turn of its own on the user's side."""
+        out = []
+        for row in rows:
+            *pauses, line = shown([row])
+            if _hers(row):
+                out += [Turn("user", pause) for pause in pauses]
+                out.append(Turn("assistant", _said(row)))
+            else:
+                out.append(Turn("user", "\n".join([*pauses, line])))
+        return out
+
+    batch = list(batch)
+    earlier = _earlier(context)
+    history = turns(earlier) if preset is not None else []
+    lines = [] if preset is not None else shown(earlier)
     fresh = shown(_new(batch))
     parts = [people] if people else []
     if keepsake:
         parts.append(keepsake)
     if memory:
         parts.append(f"更早聊过的（摘要，不一定全，别主动复述）：\n{memory}")
+    background = list(parts)
     if lines:
         parts.append("之前的聊天：\n" + "\n".join(lines))
+    fresh_at = len(parts)
     parts.append("新消息：\n" + "\n".join(fresh))
     if now is not None:
         parts.append(f"现在是 {clock_label(now)}。")
@@ -420,6 +496,15 @@ def build_private_prompt(
         parts.append("只输出你要回的话（最后可以带一个表情编号），或只输出一个表情编号，或 SKIP。")
     else:
         parts.append("只输出你要回的话，或 SKIP。")
+    if preset is not None:
+        return assemble(
+            preset,
+            system=system,
+            background="\n\n".join(background),
+            history=history,
+            last="\n\n".join(parts[fresh_at:]),
+            macros=_macros(bot_name, persona, [*earlier, *batch], model, group=False),
+        )
     return [ChatMessage("system", system), ChatMessage("user", "\n\n".join(parts))]
 
 

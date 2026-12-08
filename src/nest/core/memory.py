@@ -403,7 +403,8 @@ class MemoryKeeper:
         rows = await self.messages.since(
             channel, self._since(float(progress.get("upto") or 0), started), limit=self.config.max_messages
         )
-        rows = [row for row in rows if not row.get("recalled_at")]
+        # Taken back, or left out of what the companions read by hand (上下文管理): not to learn from.
+        rows = [row for row in rows if not (row.get("recalled_at") or row.get("hidden_at"))]
         ours = self._brain.our_accounts
         from_people = sum(1 for row in rows if not (row["from_self"] or row["sender_id"] in ours))
         rows = first_part(rows, line_max, READ_MAX)

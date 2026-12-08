@@ -1,8 +1,20 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Eye, EyeOff, LoaderCircle, Pencil, Scissors, Undo2 } from 'lucide-react'
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { DecisionCard } from '@/components/DecisionCard'
 import { Badge } from '@/components/ui/badge'
-import { getJson, type Decision, type Group, type Message, type Timeline } from '@/lib/api'
+import { Button } from '@/components/ui/button'
+import { Textarea } from '@/components/ui/textarea'
+import {
+  getJson,
+  sendJson,
+  type ContextView,
+  type Decision,
+  type Group,
+  type Message,
+  type MessageEdited,
+  type Timeline,
+} from '@/lib/api'
 import { formatAgo, formatTime } from '@/lib/format'
 import { useBots, useLive } from '@/lib/live'
 import type { Bot } from '@/lib/api'
@@ -44,23 +56,202 @@ function GroupList({ groups, selected, onSelect }: {
   )
 }
 
-function MessageRow({ message, botNames }: { message: Message; botNames: Map<string, string> }) {
+/** Where a message stands in what the companions read (上下文管理). */
+type Standing = 'read' | 'past' | 'old'
+
+const STANDING_NOTE: Record<Exclude<Standing, 'read'>, string> = {
+  past: '新话题之前：她们不再看',
+  old: '在最近的上下文之外',
+}
+
+function MessageRow({
+  message,
+  botNames,
+  standing,
+  onEdit,
+  onTopic,
+}: {
+  message: Message
+  botNames: Map<string, string>
+  standing: Standing
+  /** 改 or 不让她们看到: answers what went wrong, '' when it went through. */
+  onEdit: (message: Message, change: { text?: string; hidden?: boolean }) => Promise<string>
+  onTopic: (message: Message) => Promise<string>
+}) {
   const bot = botNames.get(message.sender_id)
+  const [editing, setEditing] = useState(false)
+  const [draft, setDraft] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const hidden = Boolean(message.hidden_at)
+  const run = async (work: () => Promise<string>) => {
+    setBusy(true)
+    setError('')
+    const problem = await work()
+    setBusy(false)
+    setError(problem)
+    return problem === ''
+  }
+  const save = async () => {
+    if (await run(() => onEdit(message, { text: draft }))) setEditing(false)
+  }
   return (
-    <li className={cn('px-4 py-2 text-sm', bot && 'bg-primary/5')}>
+    <li className={cn('group/row px-4 py-2 text-sm', bot && 'bg-primary/5', (hidden || standing !== 'read') && 'opacity-55')}>
       <div className="flex items-baseline gap-2 text-xs text-muted-foreground">
-        <span className={cn('font-medium text-foreground', bot && 'text-primary')}>
+        <span className={cn('shrink-0 font-medium whitespace-nowrap text-foreground', bot && 'text-primary')}>
           {message.sender_name}
           {bot && '（bot）'}
         </span>
-        <span>{formatTime(message.sent_at)}</span>
+        <span className="shrink-0">{formatTime(message.sent_at)}</span>
         {message.source === 'backfill' && <Badge variant="outline" className="h-4 px-1 text-[10px]">断线后补收</Badge>}
         {message.recalled_at && <Badge variant="outline" className="h-4 px-1 text-[10px]">已撤回</Badge>}
+        {hidden && <Badge variant="outline" className="h-4 px-1 text-[10px]">她们看不到</Badge>}
+        {message.edited_at && <Badge variant="outline" className="h-4 px-1 text-[10px]">改过</Badge>}
+        {!hidden && standing !== 'read' && <span className="min-w-0 truncate text-[11px]">{STANDING_NOTE[standing]}</span>}
+        {!editing && (
+          <span className="ml-auto flex shrink-0 gap-0.5 opacity-0 transition-opacity group-focus-within/row:opacity-100 group-hover/row:opacity-100">
+            <Button
+              variant="ghost"
+              size="xs"
+              disabled={busy}
+              title="改这条消息在 nest 里的文字：她们以后看到的是改过的（已经发到平台上的不会变）"
+              onClick={() => {
+                setDraft(message.text)
+                setEditing(true)
+                setError('')
+              }}
+            >
+              <Pencil />改
+            </Button>
+            <Button
+              variant="ghost"
+              size="xs"
+              disabled={busy}
+              title={hidden ? '让她们回话时又能看到这条' : '她们回话时不再看这条（记录里还留着，随时能让她们再看到）'}
+              onClick={() => void run(() => onEdit(message, { hidden: !hidden }))}
+            >
+              {hidden ? <Eye /> : <EyeOff />}
+              {hidden ? '让她们看到' : '不让她们看到'}
+            </Button>
+            <Button
+              variant="ghost"
+              size="xs"
+              disabled={busy}
+              title="从这条开始算新话题：之前的消息（和私聊里旧聊天的笔记）她们都不再看"
+              onClick={() => void run(() => onTopic(message))}
+            >
+              <Scissors />从这里开新话题
+            </Button>
+          </span>
+        )}
       </div>
-      <p className={cn('whitespace-pre-wrap break-words', message.recalled_at && 'text-muted-foreground line-through')}>
-        {message.text || '（空消息）'}
-      </p>
+      {editing ? (
+        <div className="mt-1 space-y-1.5">
+          <Textarea
+            value={draft}
+            autoFocus
+            maxLength={4000}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') setEditing(false)
+              if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) void save()
+            }}
+          />
+          <div className="flex items-center gap-2">
+            <Button size="sm" disabled={busy || !draft.trim() || draft === message.text} onClick={() => void save()}>
+              {busy && <LoaderCircle className="animate-spin" />}保存
+            </Button>
+            <Button size="sm" variant="ghost" disabled={busy} onClick={() => setEditing(false)}>
+              取消
+            </Button>
+            <span className="text-xs text-muted-foreground">只改 nest 里的记录，她们下次回话时看到的是这句；平台上已经发出去的不变。</span>
+          </div>
+        </div>
+      ) : (
+        <p
+          className={cn(
+            'whitespace-pre-wrap break-words',
+            message.recalled_at && 'text-muted-foreground line-through',
+            hidden && 'text-muted-foreground',
+          )}
+        >
+          {message.text || '（空消息）'}
+        </p>
+      )}
+      {error && <p className="mt-1 text-xs text-destructive">{error}</p>}
     </li>
+  )
+}
+
+/** A line across the timeline: where the 新话题 starts, or where their context window starts. */
+function Divider({ children }: { children: React.ReactNode }) {
+  return (
+    <li className="flex items-center gap-3 px-4 py-2 text-xs text-muted-foreground">
+      <span className="h-px flex-1 bg-border" />
+      <span className="flex shrink-0 items-center gap-2">{children}</span>
+      <span className="h-px flex-1 bg-border" />
+    </li>
+  )
+}
+
+/** A private chat's note of older talk: what she still has of what fell out of her context window. */
+function NoteBox({ note, onSave }: { note: string; onSave: (note: string) => Promise<string> }) {
+  const [editing, setEditing] = useState(false)
+  const [draft, setDraft] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const save = async (text: string) => {
+    setBusy(true)
+    const problem = await onSave(text)
+    setBusy(false)
+    setError(problem)
+    if (!problem) setEditing(false)
+  }
+  return (
+    <div className="border-b bg-muted/30 px-4 py-2 text-xs">
+      <div className="flex items-center gap-2">
+        <span className="font-medium text-foreground">旧聊天的笔记</span>
+        <span className="text-muted-foreground">更早的私聊滑出上下文后，她靠这段记得聊过什么</span>
+        {!editing && (
+          <span className="ml-auto flex gap-0.5">
+            <Button
+              variant="ghost"
+              size="xs"
+              onClick={() => {
+                setDraft(note)
+                setEditing(true)
+                setError('')
+              }}
+            >
+              <Pencil />改
+            </Button>
+            {note && (
+              <Button variant="ghost" size="xs" disabled={busy} title="清空后，这些旧聊天她就不记得了" onClick={() => void save('')}>
+                清空
+              </Button>
+            )}
+          </span>
+        )}
+      </div>
+      {editing ? (
+        <div className="mt-1.5 space-y-1.5">
+          <Textarea value={draft} autoFocus maxLength={2000} onChange={(e) => setDraft(e.target.value)} />
+          <div className="flex gap-2">
+            <Button size="sm" disabled={busy || draft === note} onClick={() => void save(draft)}>
+              {busy && <LoaderCircle className="animate-spin" />}保存
+            </Button>
+            <Button size="sm" variant="ghost" disabled={busy} onClick={() => setEditing(false)}>
+              取消
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <p className="mt-1 line-clamp-3 whitespace-pre-wrap text-muted-foreground" title={note}>
+          {note || '还没有：聊得还不够多，或者被清空了。'}
+        </p>
+      )}
+      {error && <p className="mt-1 text-destructive">{error}</p>}
+    </div>
   )
 }
 
@@ -72,10 +263,14 @@ function GroupTimeline({ group, botNames }: { group: Group; botNames: Map<string
   const [error, setError] = useState('')
   const scroller = useRef<HTMLDivElement>(null)
   const stickToBottom = useRef(true)
+  const [again, setAgain] = useState(0) // bumped when the live connection is back: read the timeline again
+
+  useEffect(() => {
+    stickToBottom.current = true
+  }, [group.key])
 
   useEffect(() => {
     let cancelled = false
-    stickToBottom.current = true
     getJson<Timeline>(`/api/groups/${encodeURIComponent(group.key)}/timeline`).then(
       (data) => !cancelled && (setTimeline(data), setError('')),
       (e: Error) => !cancelled && setError(`读取消息失败：${e.message}`),
@@ -83,13 +278,15 @@ function GroupTimeline({ group, botNames }: { group: Group; botNames: Map<string
     return () => {
       cancelled = true
     }
-  }, [group.key])
+  }, [group.key, again])
+
+  useEffect(() => subscribe((item) => item.kind === 'reconnected' && setAgain((n) => n + 1)), [subscribe])
 
   useEffect(
     () =>
       subscribe((item) =>
         setTimeline((current) => {
-          if (!current || item.kind === 'log' || item.kind === 'watch' || item.kind === 'task' || item.kind === 'workspace' || item.kind === 'approval' || item.kind === 'desk_delta' || item.kind === 'game' || item.kind === 'reaction') return current
+          if (!current || item.kind === 'log' || item.kind === 'watch' || item.kind === 'task' || item.kind === 'workspace' || item.kind === 'approval' || item.kind === 'desk_delta' || item.kind === 'game' || item.kind === 'reaction' || item.kind === 'reconnected') return current
           if (item.kind === 'decision') {
             if (!current.channel_ids.includes(item.decision.channel_id)) return current
             if (current.decisions.some((d) => d.id === item.decision.id)) return current
@@ -97,7 +294,7 @@ function GroupTimeline({ group, botNames }: { group: Group; botNames: Map<string
           }
           // The same group message arrives once per bot account; show the viewer account's copy.
           if (item.message.channel_id !== current.viewer_channel_id) return current
-          if (item.kind === 'recall') {
+          if (item.kind === 'recall' || item.kind === 'edited') {
             return { ...current, messages: current.messages.map((m) => (m.id === item.message.id ? item.message : m)) }
           }
           if (current.messages.some((m) => m.id === item.message.id)) return current
@@ -116,6 +313,45 @@ function GroupTimeline({ group, botNames }: { group: Group; botNames: Map<string
     return items.sort((a, b) => a.at - b.at)
   }, [timeline])
 
+  const reread = () => setAgain((n) => n + 1)
+  const failed = (e: unknown) => (e as Error).message || '没改成'
+  const edit = async (message: Message, change: { text?: string; hidden?: boolean }) => {
+    try {
+      await sendJson<MessageEdited>('PATCH', `/api/messages/${message.id}`, change)
+      reread() // their context window moves when one is left out or let back in
+      return ''
+    } catch (e) {
+      return failed(e)
+    }
+  }
+  const context = (view: ContextView) =>
+    setTimeline((current) => current && { ...current, topic_from: view.topic_from, window_from: view.window_from, note: view.note })
+  const startTopic = async (message: Message | null) => {
+    try {
+      context(await sendJson<ContextView>('PUT', `/api/groups/${encodeURIComponent(group.key)}/topic`, { message_id: message?.id ?? null }))
+      return ''
+    } catch (e) {
+      return failed(e)
+    }
+  }
+  const saveNote = async (note: string) => {
+    try {
+      context(await sendJson<ContextView>('PUT', `/api/groups/${encodeURIComponent(group.key)}/note`, { note }))
+      return ''
+    } catch (e) {
+      return failed(e)
+    }
+  }
+  // Each message's place in what they read: before the 新话题, out of the window, or read.
+  const standing = (message: Message): Standing => {
+    if (!timeline) return 'read'
+    if (timeline.topic_from !== null && message.id < timeline.topic_from) return 'past'
+    if (timeline.window_from === null || message.id < timeline.window_from) return 'old'
+    return 'read'
+  }
+  const topicShown = timeline?.topic_from != null && timeline.messages.some((m) => m.id === timeline.topic_from)
+  const [undoing, setUndoing] = useState(false)
+
   useLayoutEffect(() => {
     const el = scroller.current
     if (el && stickToBottom.current) el.scrollTop = el.scrollHeight
@@ -129,7 +365,20 @@ function GroupTimeline({ group, botNames }: { group: Group; botNames: Map<string
           消息取自 {timeline?.viewer ?? '…'} 的视角 · 绿色卡片是 bot 本来会说的话（只看不说，不会真的发出去）
           · 没有卡片的消息表示没触发：没点名，也没到插话的时机
         </div>
+        <div className="mt-1 text-xs text-muted-foreground">
+          上下文管理：把鼠标放到一条消息上，可以改它的字、不让她们看到它，或者从它开始新话题。只改 nest
+          里的记录，她们下次回话时生效；平台上已经发出去的消息不会变。
+          {timeline?.topic_from != null && !topicShown && (
+            <>
+              {' '}现在有个新话题，开头比下面这些消息还早。
+              <Button variant="link" size="xs" className="h-auto px-0.5" onClick={() => void startTopic(null)}>
+                取消新话题
+              </Button>
+            </>
+          )}
+        </div>
       </div>
+      {group.kind === 'private' && timeline && <NoteBox note={timeline.note} onSave={saveNote} />}
       <div
         ref={scroller}
         className="min-h-0 flex-1 overflow-y-auto py-1"
@@ -142,7 +391,36 @@ function GroupTimeline({ group, botNames }: { group: Group; botNames: Map<string
         <ul>
           {rows.map((row) =>
             row.message ? (
-              <MessageRow key={row.key} message={row.message} botNames={botNames} />
+              <Fragment key={row.key}>
+                {row.message.id === timeline?.topic_from && (
+                  <Divider>
+                    <Scissors className="size-3" />
+                    新话题从这里开始，往上的她们不再看
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      disabled={undoing}
+                      onClick={async () => {
+                        setUndoing(true)
+                        await startTopic(null)
+                        setUndoing(false)
+                      }}
+                    >
+                      <Undo2 />取消新话题
+                    </Button>
+                  </Divider>
+                )}
+                {row.message.id === timeline?.window_from && row.message.id !== timeline?.topic_from && (
+                  <Divider>往下是她们回话时会看的最近消息{group.kind === 'private' ? '；往上的只剩旧聊天的笔记' : ''}</Divider>
+                )}
+                <MessageRow
+                  message={row.message}
+                  botNames={botNames}
+                  standing={standing(row.message)}
+                  onEdit={edit}
+                  onTopic={startTopic}
+                />
+              </Fragment>
             ) : (
               <DecisionCard key={row.key} decision={row.decision!} />
             ),

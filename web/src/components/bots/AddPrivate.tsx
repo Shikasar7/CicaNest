@@ -17,7 +17,7 @@ export function AddPrivate({ bot, personas, reload }: { bot: Bot; personas: Pers
   const { busy, error, setError, run } = useAction(reload)
   const ids = { user: useId(), persona: useId(), error: useId() }
   const { data: platforms } = usePlatforms()
-  const numeric = (platformOf(bot, platforms)?.key ?? 'qq') !== 'wecom'
+  const numeric = !['wecom', 'qqbot'].includes(platformOf(bot, platforms)?.key ?? 'qq')
 
   const start = () => {
     setOpen(true)

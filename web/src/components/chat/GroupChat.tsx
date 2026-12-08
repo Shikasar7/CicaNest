@@ -15,6 +15,7 @@ import { rowsOf, timeLine } from '@/lib/chat-time'
 import { picturesOf, wordsOf } from '@/lib/desk-media'
 import { DROP_MAX, FILE_MAX, isPicture, useFileDrop } from '@/lib/file-drop'
 import { FILES_MAX, filesOf, keepFile, stageFile, type Kept, type StagedFile } from '@/lib/group-files'
+import { caughtUp } from '@/lib/catch-up'
 import { useSubscribe } from '@/lib/live'
 import { STAGED_MAX, forget, lineOf, stage, upload, type Staged } from '@/lib/staged-pictures'
 import { stickerImage, stickerOf } from '@/lib/sticker-packs'
@@ -238,12 +239,43 @@ export function GroupConversation({
   useEffect(
     () =>
       subscribe((item) => {
+        if (item.kind === 'reconnected') {
+          if (channel === null) return
+          // The live connection was away: read the newest again, so nothing said meanwhile is missing.
+          getJson<Message[]>(`/api/channels/${channel}/messages?limit=200`).then(
+            (fresh) => {
+              const last = fresh.at(-1)
+              if (last && (last.from_self || bySelf.has(last.sender_id))) setWaitingSince(null)
+              const yours = new Set(fresh.filter((m) => !m.from_self && !bySelf.has(m.sender_id)).map((m) => m.text))
+              setPending((list) => list.filter((p) => !yours.has(p.text)))
+              setMessages((current) => {
+                const next = caughtUp(current, fresh)
+                if (next) seen.set(channel, next)
+                return next
+              })
+            },
+            () => {}, // still away: the next reconnection tries again
+          )
+          return
+        }
         if (item.kind === 'reaction') {
           if (item.channelId !== channel) return
           setMessages((current) => {
             if (!current) return current
             const next = current.map((m) => (m.id === item.messageId ? { ...m, reactions: item.reactions } : m))
             seen.set(channel, next)
+            return next
+          })
+          return
+        }
+        if (item.kind === 'edited') {
+          // 上下文管理 changed it on the console: shown as it is now, nothing else happens.
+          const changed = item.message
+          if (changed.channel_id !== channel) return
+          setMessages((current) => {
+            if (!current) return current
+            const next = current.map((m) => (m.id === changed.id ? { ...changed, reactions: m.reactions } : m))
+            seen.set(changed.channel_id, next)
             return next
           })
           return

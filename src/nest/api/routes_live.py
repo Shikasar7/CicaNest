@@ -15,6 +15,9 @@ from nest.core.broadcast import CLOSED
 
 router = APIRouter(prefix="/api", dependencies=[Depends(require_token)])
 
+# A quiet stream still says "ping" this often, as an event a page can see (an SSE comment never reaches
+# it): a page that hears nothing for a while knows its connection died without telling it, and opens a
+# new one.
 KEEPALIVE_SECONDS = 15.0
 
 
@@ -67,7 +70,7 @@ async def events(request: Request) -> StreamingResponse:
                 try:
                     kind, data = await asyncio.wait_for(queue.get(), KEEPALIVE_SECONDS)
                 except TimeoutError:
-                    yield ": keepalive\n\n"
+                    yield sse("ping", {})
                     continue
                 yield sse(kind, data)
                 if kind == CLOSED:
