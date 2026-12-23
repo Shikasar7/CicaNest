@@ -35,6 +35,7 @@ import { NestMark } from '@/components/NestMark'
 import { Segmented, type SegmentedOption } from '@/components/Segmented'
 import { SignIn } from '@/components/SignIn'
 import { StatusDot, type Tone } from '@/components/StatusDot'
+import { deferView } from '@/components/ViewBoundary'
 import { sendJson, type Bot } from '@/lib/api'
 import { captionRoom, chatView, desktop, openChatWindow, openConsole } from '@/lib/desktop'
 import { cn } from '@/lib/utils'
@@ -42,27 +43,29 @@ import { LiveProvider, useBots, useLive, type LiveState } from '@/lib/live'
 import { useLiveData } from '@/lib/live-data'
 import { setTheme, useTheme, type ThemeChoice } from '@/lib/theme'
 import { UnsavedProvider, useConfirmLeave } from '@/lib/unsaved'
-import { Bots } from '@/pages/Bots'
-import { Character } from '@/pages/Character'
 import { Chat } from '@/pages/Chat'
-import { Knowledge } from '@/pages/Knowledge'
-import { Look } from '@/pages/Look'
-import { Memories } from '@/pages/Memories'
-import { Messages } from '@/pages/Messages'
-import { Models } from '@/pages/Models'
 import { Overview } from '@/pages/Overview'
-import { Platforms } from '@/pages/Platforms'
-import { Plugins } from '@/pages/Plugins'
-import { Issues } from '@/pages/Issues'
-import { Slang } from '@/pages/Slang'
-import { Speech } from '@/pages/Speech'
-import { Painting } from '@/pages/Painting'
-import { LooksPage } from '@/pages/LooksPage'
-import { Stickers } from '@/pages/Stickers'
-import { System } from '@/pages/System'
-import { TasksPage } from '@/pages/Tasks'
-import { Usage } from '@/pages/Usage'
-import { Watches } from '@/pages/Watches'
+
+// Keep both landing views synchronous, including the dedicated chat window.
+const Bots = deferView(() => import('@/pages/Bots').then((m) => m.Bots))
+const Character = deferView(() => import('@/pages/Character').then((m) => m.Character))
+const Knowledge = deferView(() => import('@/pages/Knowledge').then((m) => m.Knowledge))
+const Look = deferView(() => import('@/pages/Look').then((m) => m.Look))
+const Memories = deferView(() => import('@/pages/Memories').then((m) => m.Memories))
+const Messages = deferView(() => import('@/pages/Messages').then((m) => m.Messages))
+const Models = deferView(() => import('@/pages/Models').then((m) => m.Models))
+const Platforms = deferView(() => import('@/pages/Platforms').then((m) => m.Platforms))
+const Plugins = deferView(() => import('@/pages/Plugins').then((m) => m.Plugins))
+const Issues = deferView(() => import('@/pages/Issues').then((m) => m.Issues))
+const Slang = deferView(() => import('@/pages/Slang').then((m) => m.Slang))
+const Speech = deferView(() => import('@/pages/Speech').then((m) => m.Speech))
+const Painting = deferView(() => import('@/pages/Painting').then((m) => m.Painting))
+const LooksPage = deferView(() => import('@/pages/LooksPage').then((m) => m.LooksPage))
+const Stickers = deferView(() => import('@/pages/Stickers').then((m) => m.Stickers))
+const System = deferView(() => import('@/pages/System').then((m) => m.System))
+const TasksPage = deferView(() => import('@/pages/Tasks').then((m) => m.TasksPage))
+const Usage = deferView(() => import('@/pages/Usage').then((m) => m.Usage))
+const Watches = deferView(() => import('@/pages/Watches').then((m) => m.Watches))
 
 type PageDef = {
   hash: string

@@ -23,6 +23,7 @@ from collections.abc import Callable, Iterable
 from typing import Any
 
 from nest.core import soup
+from nest.core.identity import sender_ids
 from nest.llm.base import ChatMessage, ProviderError
 from nest.llm.runtime import ProviderUnavailable
 from nest.storage.db import Database
@@ -111,9 +112,9 @@ class GroupGames:
     async def _cook(self, bot: Any, channel: Any) -> dict[str, Any] | None:
         flavor = "clear" if self.chance() < 0.5 else "funny"
         ask = soup.COOK.format(flavor=soup.FLAVORS[flavor], level=soup.LEVELS["easy"])
-        system = self.brain._persona(bot, channel)
+        system = self.brain.persona(bot, channel)
         try:
-            completion, _, _ = await self.brain._complete(
+            completion, _, _ = await self.brain.models.complete(
                 bot, [ChatMessage("system", system), ChatMessage("user", ask)], max_tokens=soup.COOK_TOKENS
             )
         except (ProviderUnavailable, ProviderError) as exc:
@@ -124,7 +125,7 @@ class GroupGames:
     async def hint(self, bot: Any, channel: Any, rows: list[dict[str, Any]], called: set[int]) -> str:
         """What her reply prompt is told about the game in this group, if there is one (or someone calling her
         just asked for one: it starts). `rows`: the chat as she sees it, the new messages last."""
-        ours = self.brain.our_accounts
+        ours = sender_ids(self.brain.our_accounts, channel.channel)
         game = self.active(bot.id, channel.channel_id)
         fresh = [r for r in rows[-8:] if _human(r, ours)]
         if game is None:

@@ -15,6 +15,17 @@ export const ROOM_H = 180
 export const FIGURE = 72
 /** At most so many are drawn in one room; the others are only counted. */
 export const MAX_SHOWN = 4
+/** A picture of a room as it is furnished (lib/dorm-scene.ts roomStills), drawn instead of the line drawing: ROOM_W
+ * wide, `height` high; where one can be on it, what for, and how tall she stands there, in its units. */
+export type Still = {
+  picture: string
+  height: number
+  spots: (Spot & { for: readonly string[] })[]
+  /** Where she comes in. */
+  door: Spot
+  figure: number
+}
+
 /** Where she comes in. */
 export const DOOR: Spot = { x: -24, y: 170, pose: 'stand' }
 

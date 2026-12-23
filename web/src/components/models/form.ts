@@ -1,6 +1,14 @@
 import type { ProviderCreate, ProviderKind, ProviderOptions, ProviderPatch, ProviderView } from '@/lib/api'
 import { charCount, numberText, parseNumber } from '@/lib/forms'
-import { CODEX_BASE_URL, KIND_OPTIONS, RESERVED_EXTRA_KEYS, effortOf, urlHost } from '@/lib/models'
+import {
+  CODEX_BASE_URL,
+  KIND_OPTIONS,
+  RESERVED_EXTRA_KEYS,
+  defaultEffort,
+  effortOf,
+  urlHost,
+  type Effort,
+} from '@/lib/models'
 
 /** Everything the model form edits, as typed. The key lives only here, only while editing. */
 export type ModelFormState = {
@@ -14,7 +22,8 @@ export type ModelFormState = {
   extra_body: string
   input_format: 'text' | 'messages'
   auth_header: 'x-api-key' | 'bearer'
-  effort: 'low' | 'medium' | 'high'
+  /** '' (Codex only): not set, OpenAI's own default applies. */
+  effort: Effort | ''
   web_search: boolean
   tools: boolean
   auth_file: string
@@ -44,7 +53,7 @@ export function formFrom(provider: ProviderView | null): ModelFormState {
     extra_body: extra === undefined || extra === null ? '' : JSON.stringify(extra, null, 2),
     input_format: options.input_format === 'messages' ? 'messages' : 'text',
     auth_header: options.auth_header === 'bearer' ? 'bearer' : 'x-api-key',
-    effort: effortOf(options.effort),
+    effort: effortOf(options.effort, provider?.kind ?? 'openai_chat'),
     web_search: options.web_search === true,
     tools: options.tools === true,
     auth_file: text(options.auth_file),
@@ -68,7 +77,8 @@ export function withKind(form: ModelFormState, kind: ProviderKind): ModelFormSta
   if (!allowed.includes('extra_body')) next.extra_body = ''
   if (!allowed.includes('input_format')) next.input_format = 'text'
   if (!allowed.includes('auth_header')) next.auth_header = 'x-api-key'
-  if (!allowed.includes('effort')) next.effort = 'low'
+  // An untouched level becomes the new kind's own default; a chosen one is kept.
+  if (!allowed.includes('effort') || form.effort === defaultEffort(form.kind)) next.effort = defaultEffort(kind)
   if (!allowed.includes('web_search')) next.web_search = false
   if (!allowed.includes('tools')) next.tools = false
   if (!allowed.includes('auth_file')) next.auth_file = ''
@@ -206,7 +216,7 @@ export function checkForm(
   }
   if (allowed.includes('input_format')) options.input_format = form.input_format
   if (allowed.includes('auth_header')) options.auth_header = form.auth_header
-  if (allowed.includes('effort') && form.effort !== 'low') {
+  if (allowed.includes('effort') && form.effort && form.effort !== defaultEffort(form.kind)) {
     options.effort = form.effort
     if (options.extra_body && 'output_config' in options.extra_body) {
       errors.extra_body = '这里的 output_config 会盖过思考档，两处留一处'

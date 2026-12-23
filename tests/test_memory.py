@@ -43,11 +43,16 @@ class Kit:
         await self.w.brain.load()
 
     async def chat(self, n: int = 20) -> None:
-        await self.w.say("我超喜欢猫，家里有只橘猫", sender=STAR, name="阿星", accounts=["10001"])
-        await self.w.say("阿鲸周五记得提醒我交报告", sender=STAR, name="阿星", accounts=["10001"])
-        await self.w.say("好的，周五提醒你", sender="10001", name="阿鲸", accounts=["10001"])
+        # History for learning only: no live mention should consume the scripted model reply.
+        await self.w.say(
+            "我超喜欢猫，家里有只橘猫", sender=STAR, name="阿星", accounts=["10001"], backfilled=True
+        )
+        await self.w.say(
+            "阿鲸周五记得提醒我交报告", sender=STAR, name="阿星", accounts=["10001"], backfilled=True
+        )
+        await self.w.say("好的，周五提醒你", sender="10001", name="阿鲸", accounts=["10001"], backfilled=True)
         for i in range(n):
-            await self.w.say(f"今天第{i}条", sender=MOON, name="阿月", accounts=["10001"])
+            await self.w.say(f"今天第{i}条", sender=MOON, name="阿月", accounts=["10001"], backfilled=True)
 
     def model(self) -> object:
         return self.w.providers["10001"]
@@ -137,14 +142,23 @@ async def test_the_next_run_reads_only_new_messages_and_may_change_what_it_learn
     assert {m["content"] for m in await kit.store.of_place(KEY)} == {"现在更喜欢狗", "在雾港上班（主人改过）"}
 
 
-async def test_long_messages_of_the_desk_chat_are_read_to_their_end(kit: Kit) -> None:
+@pytest.mark.parametrize("desk", [False, True])
+async def test_long_messages_of_the_desk_chat_are_read_to_their_end(kit: Kit, desk: bool) -> None:
     long = "字" * (MAX_CHARS - 1) + "完"
-    await kit.w.say(long, sender=STAR, name="阿星", accounts=["10001"])
+    mid = await kit.w.say(long, sender=STAR, name="阿星", accounts=["10001"], backfilled=True)
+    if desk:
+        async with kit.w.db.transaction() as conn:
+            await conn.execute(
+                "UPDATE messages SET external_id = 'app:' || external_id WHERE external_id = ?", (mid,)
+            )
     await kit.chat()
     kit.model().queue(ops())  # type: ignore[attr-defined]
     await kit.keeper.learn(KEY, force=True)
     said = kit.model().requests[-1][1].content  # type: ignore[attr-defined]
-    assert said.count("字") == LINE_MAX and "完" not in said  # elsewhere only the beginning
+    if desk:
+        assert long in said
+    else:
+        assert said.count("字") == LINE_MAX and "完" not in said  # elsewhere only the beginning
 
 
 async def test_a_lot_of_long_talk_takes_several_runs(kit: Kit) -> None:

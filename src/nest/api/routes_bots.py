@@ -18,8 +18,10 @@ from nest.api.text import has_bad_chars
 from nest.core.events import ChannelInfo, ChannelRef
 from nest.core.groups import is_desk_group
 from nest.core.speech import split_ref
+from nest.storage.accounts import account_id
 from nest.storage.bots import HOURLY_LIMIT_MAX, MAX_REPLY_LINES, UNSET
-from nest.storage.messages import EDIT_MAX, NOTE_MAX
+from nest.storage.messages import EDIT_MAX, NOTE_MAX, StaleCursor
+from nest.storage.slang import group_key_of
 from nest.storage.tones import ToneRepo
 
 log = logging.getLogger(__name__)
@@ -504,18 +506,17 @@ async def add_private(request: Request, bot_id: str, body: PrivateCreate) -> dic
         bot = state.brain.bots.get(bot_id)
         if bot is None:
             raise HTTPException(status_code=404, detail="没有这个 bot")
-        if bot.account_id.partition(":")[0] == DESK:
+        platform = bot.account_id.partition(":")[0]
+        if platform == DESK:
             raise HTTPException(status_code=400, detail=f"{bot.name} 只在桌面上，没有平台上的私聊")
         try:
-            user = check_user(bot.account_id.partition(":")[0], body.user_id)
+            user = check_user(platform, body.user_id)
         except ValueError as exc:
             raise _invalid(str(exc)) from None
-        if user in state.brain.our_accounts:
+        if account_id(platform, user) in state.brain.our_accounts:
             raise _invalid("这是我们自己的 bot 号")
         if body.persona_id is not None and await state.repo.get_persona(body.persona_id) is None:
             raise HTTPException(status_code=400, detail="没有这个人设")
-        account = state.hub.accounts.get(bot.account_id)
-        platform = account.platform if account else bot.account_id.split(":", 1)[0]
         channel_id = await state.store.channel_id(ChannelRef(platform, bot.self_id, "private", user))
         if channel_id in bot.channels:
             raise HTTPException(status_code=409, detail=f"{bot.name} 已经会回 {user} 的私聊了")
@@ -534,11 +535,10 @@ async def add_private(request: Request, bot_id: str, body: PrivateCreate) -> dic
 
 def group_key(channel: dict[str, Any]) -> str:
     """Groups are merged across our accounts (one real group); a private chat is one account's own."""
-    platform = channel["account_id"].split(":", 1)[0]
+    platform, owner = channel["account_id"].split(":", 1)
     if channel["kind"] == "private":
-        owner = channel["account_id"].split(":", 1)[1]
         return f"{platform}:private:{owner}:{channel['external_id']}"
-    return f"{platform}:{channel['kind']}:{channel['external_id']}"
+    return group_key_of(ChannelRef(platform, owner, "group", channel["external_id"]))
 
 
 @router.get("/groups")
@@ -611,8 +611,11 @@ async def _context_view(request: Request, viewer: dict[str, Any]) -> dict[str, A
     state = request.app.state
     window = await state.store.heard(viewer["id"], limit=state.brain.policy.context_messages)
     note, _ = await state.store.memory(viewer["id"]) if viewer["kind"] == "private" else ("", 0)
+    topic_from, topic_at = await state.store.topic_boundary(viewer["id"])
     return {
-        "topic_from": await state.store.topic_from(viewer["id"]),
+        "topic_from": topic_from,
+        "topic_at": topic_at,
+        "window_at": window[0]["sent_at"] if window else None,
         "window_from": window[0]["id"] if window else None,
         "note": note,
     }
@@ -668,7 +671,10 @@ async def start_topic(request: Request, key: str, body: TopicStart) -> dict[str,
         row = await state.store.message(body.message_id)
         if row is None or row["channel_id"] not in {c["id"] for c in members}:
             raise HTTPException(status_code=404, detail="没有这条消息")
-    await state.store.start_topic(body.message_id, [c["id"] for c in members])
+    try:
+        await state.store.start_topic(body.message_id, [c["id"] for c in members])
+    except StaleCursor as exc:
+        raise HTTPException(status_code=404, detail="没有这条消息") from exc
     return {"ok": True, **await _context_view(request, viewer)}
 
 
@@ -709,6 +715,6 @@ async def edit_note(request: Request, key: str, body: NoteEdit) -> dict[str, Any
     note = body.note.strip()
     if has_bad_chars(note, allow=TYPED):
         raise HTTPException(status_code=422, detail="有不能用的字符")
-    _, upto = await state.store.memory(viewer["id"])
-    await state.store.remember(viewer["id"], note, upto)
+    if not await state.store.remember(viewer["id"], note):
+        raise HTTPException(status_code=404, detail="没有这个聊天")
     return {"ok": True, **await _context_view(request, viewer)}

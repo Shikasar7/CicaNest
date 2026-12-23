@@ -10,7 +10,8 @@ const path = require('node:path')
 const test = require('node:test')
 
 const edge = require('../src/pet/edge')
-const { overlayArea, petMenu, loadPacks } = require('../src/pets')
+const withoutElectron = require('./without-electron')
+const { overlayArea, petMenu, loadPacks } = withoutElectron(() => require('../src/pets'))
 
 // One 1920×1040 work area; a pet canvas of 200 with her figure in the middle of it.
 const ONE = [{ x: 0, y: 0, width: 1920, height: 1040 }]

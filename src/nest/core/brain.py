@@ -35,6 +35,7 @@ from nest.adapters.base import Adapter, parse_recipient
 from nest.adapters.registry import DESK, DESK_PLACE, can, capabilities_of, place_of
 from nest.core import birthday, welcome
 from nest.core.broadcast import Broadcaster
+from nest.core.chat_context import ChatContext
 from nest.core.desk import Desk, bubbles, from_app, sticker_segment, voice_segment
 from nest.core.desk_files import with_files
 from nest.core.desk_stream import DeskStream
@@ -43,9 +44,11 @@ from nest.core.games import INVITE_HINT, invite_name, split_invite
 from nest.core.group_games import END_MARK, GroupGames
 from nest.core.group_games import KINDS as GROUP_GAMES
 from nest.core.groups import GROUP_MARK_HINT, create_group_tool, is_desk_group, split_group
+from nest.core.identity import sender_ids
 from nest.core.issues import RECORDER_HINT
 from nest.core.keepsakes import KeepsakeKeeper
 from nest.core.memory import MemoryKeeper
+from nest.core.model_router import ModelRouter
 from nest.core.outreach import games_hint
 from nest.core.presets import ChatPreset
 from nest.core.prompt import (
@@ -71,7 +74,7 @@ from nest.core.prompt import (
     split_voice,
     worth_sorting,
 )
-from nest.core.reactions import ReactionSettings, reacted, split_reaction
+from nest.core.reactions import ReactionSettings, split_reaction
 from nest.core.reactions import hint as reaction_hint
 from nest.core.screenshots import ScreenshotReader, pictures
 from nest.core.segments import render_text
@@ -81,11 +84,11 @@ from nest.core.sticker_packs import PackKeeper
 from nest.core.stickers import StickerKeeper, relabel, sticker_keys
 from nest.core.tones import DEFAULT_ANSWER, DEFAULT_CHAT, Tone, resolve
 from nest.knowledge.service import KnowledgeService, LoadedBase
-from nest.llm.base import ChatMessage, Completion, ProviderError, TextSink, Tool, ToolRunner
-from nest.llm.purpose import begin, current, for_purpose
+from nest.llm.base import ChatMessage, ProviderError
+from nest.llm.purpose import begin, for_purpose
 from nest.llm.runtime import ProviderRegistry, ProviderRuntime, ProviderUnavailable
 from nest.llm.speech import SpeechError
-from nest.storage.accounts import list_accounts
+from nest.storage.accounts import account_id, list_accounts
 from nest.storage.bots import MAX_REPLY_LINES, BotChannel, BotConfig, BotRepo
 from nest.storage.messages import MessageStore
 from nest.storage.presets import ChatPresetRepo
@@ -100,7 +103,6 @@ DESK_STICKER_EVERY = 3
 
 
 SONG_LINES = 3  # SING_HINT asks for three lines of lyrics
-QUOTE_CHARS = 30  # of the message a reply replies to, in the prompt
 MEMORY_MOST = 200  # older messages folded into a private chat's note at one time
 SING_ASK = re.compile(r"唱|来一?首")
 
@@ -147,25 +149,52 @@ class Policy:
     history_matches: int = 30  # messages found in the chat log handed to the answer
 
 
+@dataclass(frozen=True)
+class Waiting:
+    """A bot another one kept from chiming in: what it was about to consider, should the round open up."""
+
+    bot_id: str
+    channel_id: int
+    rows: list[dict[str, Any]]
+    evaluation: int  # ChannelState.evaluations then: a later one has made this outdated
+
+
+@dataclass
+class Claim:
+    bot_id: str
+    at: float
+    waiting: list[Waiting] = field(default_factory=list)
+
+
 class Arbiter:
     """At most one bot chimes in unprompted per group within a time window."""
 
     def __init__(self, window: float) -> None:
         self.window = window
-        self._claims: dict[str, tuple[str, float]] = {}
+        self._claims: dict[str, Claim] = {}
 
     def claim(self, group: str, bot_id: str, now: float) -> str | None:
         """None if `bot_id` may go ahead, else the id of the bot holding this round."""
+        self._claims = {key: held for key, held in self._claims.items() if now - held.at < self.window}
         holder = self._claims.get(group)
-        if holder and holder[0] != bot_id and now - holder[1] < self.window:
-            return holder[0]
-        self._claims[group] = (bot_id, now)
+        if holder and holder.bot_id != bot_id:
+            return holder.bot_id
+        self._claims[group] = Claim(bot_id, now)
         return None
 
-    def release(self, group: str, bot_id: str) -> None:
-        """The holder said nothing after all: the next chance to chime in is open to every bot again."""
-        if (holder := self._claims.get(group)) and holder[0] == bot_id:
-            del self._claims[group]
+    def wait(self, group: str, waiting: Waiting) -> None:
+        """Held back by the round's holder: to be considered after all if the holder says nothing."""
+        if holder := self._claims.get(group):
+            holder.waiting.append(waiting)
+
+    def release(self, group: str, bot_id: str, now: float) -> list[Waiting]:
+        """The holder said nothing after all: the next chance to chime in is open to every bot again. The
+        bots it held back, for them to have this one; none once the round is over, it would come too late."""
+        holder = self._claims.get(group)
+        if holder is None or holder.bot_id != bot_id:
+            return []
+        del self._claims[group]
+        return holder.waiting if now - holder.at < self.window else []
 
 
 @dataclass
@@ -177,6 +206,7 @@ class ChannelState:
     new_since_eval: int = 0
     last_eval_at: float = field(default_factory=time.time)
     last_spoke_at: float = 0.0
+    evaluations: int = 0
     evaluating: bool = False
     retrigger: bool = False
     task: asyncio.Task | None = None
@@ -245,14 +275,17 @@ class Brain:
     ) -> None:
         self.repo = repo
         self.store = store
+        self.context = ChatContext(repo, store)
         self.providers = providers
         self.broadcaster = broadcaster
         self.policy = policy or Policy()
         self.arbiter = Arbiter(self.policy.claim_seconds)
         self.bots: dict[str, BotConfig] = {}
+        # load() replaces the whole dict, so don't bind the current dict's get method.
+        self.models = ModelRouter(providers, lambda key: self.bots.get(key))
         self._by_account: dict[str, BotConfig] = {}
-        self._our_accounts = set(our_accounts or ())
-        self._platform_of: dict[str, str] = {}  # self id -> platform, of every account in the database
+        self._extra_accounts = {a if ":" in a else account_id("qq", a) for a in our_accounts or ()}
+        self._our_accounts = self._extra_accounts.copy()
         self._states: dict[tuple[str, int], ChannelState] = {}
         # Account id -> adapter, set by the app once the hub exists. Needed to send (live mode) and to
         # tell nest's own messages from ones another program sent with the same account.
@@ -261,8 +294,6 @@ class Brain:
         # Her voice messages on a platform on their way out: (when, audio file, words) per chat, for when the
         # platform tells of them (heard_own_voice).
         self._speaking: dict[ChannelRef, list[tuple[float, str | None, str]]] = {}
-        # What small talk and day plans are written with (nest.core.initiative): purpose -> model id.
-        self.small: dict[str, str | None] = {}
         # Optional modules, set by the app: 表情包 and 黑话. Off per bot and group by default.
         self.stickers: StickerKeeper | None = None
         self.packs: PackKeeper | None = None  # 表情包套装: what she sends in the desk chat
@@ -292,16 +323,20 @@ class Brain:
         self._remembering: set[int] = set()  # private chats whose note is being written
         self._welcomed: dict[tuple[str, str], float] = {}  # (group key, person) -> when they were welcomed
         self._welcoming: set[asyncio.Task] = set()
+        self._stopped = False
         self.tones: dict[str, Tone] = {}  # 语气 by key (nest.core.tones), re-read by load()
         self.presets: dict[int, ChatPreset] = {}  # 聊天预设 by id (nest.core.presets), re-read by load()
 
     async def load(self) -> None:
         self.tones = await ToneRepo(self.repo.db).tones()
         self.presets = await ChatPresetRepo(self.repo.db).presets()
-        self.bots = {bot.id: bot for bot in await self.repo.bots()}
-        self._by_account = {bot.self_id: bot for bot in self.bots.values()}
-        self._our_accounts |= set(self._by_account)
-        self._platform_of = {a.self_id: a.platform for a in await list_accounts(self.repo.db)}
+        bots = await self.repo.bots()
+        accounts = await list_accounts(self.repo.db)
+        self.bots = {bot.id: bot for bot in bots}
+        self._by_account = {bot.account_id: bot for bot in bots}
+        # Keep the object held by sticker and slang workers, not stale entries from earlier loads.
+        self._our_accounts.clear()
+        self._our_accounts.update(self._extra_accounts, self._by_account, (a.id for a in accounts))
         for (bot_id, channel_id), state in list(self._states.items()):
             bot = self.bots.get(bot_id)
             channel = bot.channels.get(channel_id) if bot else None
@@ -309,6 +344,7 @@ class Brain:
                 self._cancel(state)
 
     async def stop(self) -> None:
+        self._stopped = True  # the hub still stores what tasks say after this; it must not wake anyone
         for state in self._states.values():
             self._cancel(state)
         for task in (*self._reading, *self._welcoming):
@@ -318,7 +354,7 @@ class Brain:
 
     @property
     def our_accounts(self) -> set[str]:
-        """Every account id of ours (mutated in place by load(), so holders of this set stay current)."""
+        """Platform-qualified account IDs, refreshed in place so shared references stay current."""
         return self._our_accounts
 
     def tone(self, key: str, default: str) -> Tone:
@@ -336,7 +372,7 @@ class Brain:
         return next((bot.provider_id for bot in self.bots.values() if bot.provider_id), None)
 
     @staticmethod
-    def _persona(bot: BotConfig, channel: BotChannel) -> str:
+    def persona(bot: BotConfig, channel: BotChannel) -> str:
         """The persona, plus the 问题记录官's part where this bot writes down the group's issues."""
         if not channel.recorder:
             return channel.persona
@@ -345,20 +381,27 @@ class Brain:
     def peers_of(self, bot: BotConfig, anywhere: bool = False) -> dict[str, str]:
         """Our other accounts on this bot's platform: one in a QQ group cannot meet a Discord bot there.
         `anywhere`: in a 桌面群, where every companion can be, whatever her platform."""
-        names = {b.self_id: b.name for b in self.bots.values()}
+        if anywhere:
+            # New desk messages carry the whole id. Legacy rows can still be recognised as
+            # bot messages without guessing which of two names owns a repeated number.
+            peers = {b.id: b.name for b in self.bots.values() if b.id != bot.id}
+            for other in self.bots.values():
+                if other.id != bot.id and other.self_id != "desk":
+                    peers.setdefault(other.self_id, other.self_id)
+            return peers
         platform = bot.account_id.partition(":")[0]
-        return {
-            uin: names.get(uin, uin)
-            for uin in self._our_accounts
-            if uin != bot.self_id and (anywhere or self._platform_of.get(uin, platform) == platform)
-        }
+        peers = {}
+        for number in sender_ids(self._our_accounts, platform) - {bot.self_id}:
+            peer = self._by_account.get(account_id(platform, number))
+            peers[number] = peer.name if peer else number
+        return peers
 
     # -- intake ------------------------------------------------------------------------------------
 
     async def on_message(self, event: MessageEvent, row: dict[str, Any]) -> None:
         if event.backfilled:
             return  # history fetched after a reconnect is context, never a reason to speak now
-        bot = self._by_account.get(event.channel.account)
+        bot = self._by_account.get(account_id(event.channel.platform, event.channel.account))
         channel = bot.channels.get(row["channel_id"]) if bot else None
         if bot is None or channel is None or not channel.enabled or bot.mode == "paused":
             return
@@ -372,14 +415,15 @@ class Brain:
             if adapter is None or not adapter.sent_by_us(event.message_id):
                 self._foreign(bot, now)
             return
-        if event.from_bot and event.sender_id not in self._our_accounts:
+        ours = sender_ids(self._our_accounts, event.channel)
+        if event.from_bot and event.sender_id not in ours:
             return  # stored, so it is in the context, but another program's bot never sets ours off
         state.pending.append(row)
         del state.pending[: -self.policy.batch_limit * 2]
         state.last_message_at = now
         state.new_since_eval += 1
         mention = await self._mentions(bot, channel, event)
-        if event.sender_id in self._our_accounts and not mention and not is_desk_group(channel.channel):
+        if event.sender_id in ours and not mention and not is_desk_group(channel.channel):
             return  # other bots' chatter is context, not a trigger (in a 桌面群 they talk with each other)
         if not (mention or self._wants_to_chime_in(channel, state, now, event)):
             return
@@ -407,7 +451,21 @@ class Brain:
         state.mention, state.again = True, said
         self._wake(bot, channel, state, now)
 
+    def _take_over(self, waiting: Waiting) -> None:
+        """The bot that held this round said nothing: one it kept from chiming in may consider it now."""
+        bot = self.bots.get(waiting.bot_id)
+        channel = bot.channels.get(waiting.channel_id) if bot else None
+        state = self._states.get((waiting.bot_id, waiting.channel_id))
+        if bot is None or channel is None or state is None or channel.activity == "mentions":
+            return
+        if state.evaluations != waiting.evaluation:
+            return  # it has considered the group since
+        state.pending = [*waiting.rows, *state.pending][-self.policy.batch_limit * 2 :]
+        self._wake(bot, channel, state, time.time())
+
     def _wake(self, bot: BotConfig, channel: BotChannel, state: ChannelState, now: float) -> None:
+        if self._stopped:
+            return
         if state.task is not None and not state.task.done():
             if state.evaluating:
                 state.retrigger = True
@@ -421,10 +479,10 @@ class Brain:
         """Back online: answer, once per group, the people who @ed this bot while it was away. The bot's own
         history may not reach back far enough, so what the group's other accounts received counts too. So does
         an @ it did receive, when a restart stopped it before it decided anything."""
-        bot = self._by_account.get(event.account)
-        if bot is None or bot.mode == "paused":
-            return
         for ref, since in event.gaps:
+            bot = self._by_account.get(account_id(ref.platform, event.account))
+            if bot is None or bot.mode == "paused":
+                continue
             channel = next((c for c in bot.channels.values() if c.channel == ref), None)
             if channel is None or not channel.enabled:
                 continue
@@ -435,7 +493,7 @@ class Brain:
             working = state.task is not None and not state.task.done()  # only the connection dropped
             missed = [
                 row
-                for row in _missed(rows, channel.channel_id, self._our_accounts, after)
+                for row in _missed(rows, channel.channel_id, sender_ids(self._our_accounts, ref), after)
                 if row["source"] == "backfill"
                 or not row["external_id"]
                 or not (
@@ -453,7 +511,7 @@ class Brain:
     async def on_member_joined(self, event: MemberJoined, row: dict[str, Any]) -> None:
         """欢迎新人: someone joined a group. Each of our accounts there reports it; the first report starts
         one welcome, later ones and repeats within welcome.ONCE are ignored."""
-        if event.user_id in self._our_accounts:
+        if self._stopped or event.user_id in sender_ids(self._our_accounts, event.channel):
             return
         now = time.time()
         if now - event.timestamp > welcome.STALE:
@@ -509,8 +567,8 @@ class Brain:
         name = welcome.spoken(event.name)
         try:
             before = await self.repo.welcomes_said(bot.id, welcome.RECENT)
-            messages = welcome.prompt(self._persona(bot, channel), bot.name, name, before)
-            completion, call_id, _ = await self._complete(bot, messages, max_tokens=welcome.MAX_TOKENS)
+            messages = welcome.prompt(self.persona(bot, channel), bot.name, name, before)
+            completion, call_id, _ = await self.models.complete(bot, messages, max_tokens=welcome.MAX_TOKENS)
             # Cut off by the output limit, the line stops mid-sentence ("……来了就"): the plain one is better.
             said = "" if completion.cut else welcome.line(after_drafting(completion.text)[0], name)
             draft = replace(draft, llm_call_id=call_id)
@@ -562,9 +620,9 @@ class Brain:
             game=(games.told(invited) + "\n") if games and invited else "",
             talk=talk,
         )
-        messages = [ChatMessage("system", self._persona(bot, channel)), ChatMessage("user", ask)]
+        messages = [ChatMessage("system", self.persona(bot, channel)), ChatMessage("user", ask)]
         try:
-            completion, call_id, _ = await self._complete(bot, messages, max_tokens=OPENER_TOKENS)
+            completion, call_id, _ = await self.models.complete(bot, messages, max_tokens=OPENER_TOKENS)
         except (ProviderUnavailable, ProviderError) as exc:
             log.info("%s 想在群里开口，模型没写出来（%s）", bot.name, exc)
             completion, call_id = None, None
@@ -621,8 +679,8 @@ class Brain:
             target={"id": None, "external_id": "", "sender_id": user_id} if mention else None,
         )
         try:
-            messages = birthday.prompt(self._persona(bot, channel), bot.name, name, said)
-            completion, call_id, _ = await self._complete(bot, messages, max_tokens=birthday.MAX_TOKENS)
+            messages = birthday.prompt(self.persona(bot, channel), bot.name, name, said)
+            completion, call_id, _ = await self.models.complete(bot, messages, max_tokens=birthday.MAX_TOKENS)
             words = "" if completion.cut else birthday.line(after_drafting(completion.text)[0])
             draft = replace(draft, llm_call_id=call_id)
         except (ProviderUnavailable, ProviderError) as exc:
@@ -665,7 +723,7 @@ class Brain:
         return (
             self.group_games is not None
             and not from_self
-            and sender not in self._our_accounts
+            and sender not in sender_ids(self._our_accounts, channel.channel)
             and self.group_games.active(bot.id, channel.channel_id) is not None
         )
 
@@ -747,17 +805,39 @@ class Brain:
             if bot is None or channel is None or not channel.enabled or bot.mode == "paused":
                 state.pending.clear()
                 return
-        batch = state.pending[-self.policy.batch_limit :]
+        pending = state.pending  # already capped at twice the batch when collected
         state.pending, state.mention, state.new_since_eval = [], False, 0
         again, state.again = state.again, ""
         state.last_eval_at = time.time()
-        if not batch:
+        state.evaluations += 1
+        # Edits, hiding and topic changes can land during collection or cooldown.
+        # Refresh everything collected, so a mention pushed out of the batch is still seen.
+        fresh = await self.context.refresh_batch(channel_id, pending)
+        if not fresh:
             return
-        called = {row["id"] for row in batch if await self._row_mentions(bot, channel, row)}
+        called = {row["id"] for row in fresh if await self._row_mentions(bot, channel, row)}
+        batch = fresh[-self.policy.batch_limit :]
+        if called and not any(row["id"] in called for row in batch):
+            latest = next(row for row in reversed(fresh) if row["id"] in called)
+            batch = [latest, *batch[1:]]  # the latest mention takes the oldest line's place, in order
+        if mention and not called and len(fresh) < len(pending):
+            # The mention was hidden, recalled or left the topic while she waited.
+            if channel.activity == "mentions":
+                skipped = Draft("skipped", "叫她的那句已经看不到了")
+                await self._record(bot, channel_id, skipped, "mention", fresh[-1])
+                return
+            mention = False
+        called &= {row["id"] for row in batch}
         target = next((row for row in reversed(batch) if row["id"] in called), batch[-1])
         trigger = "mention" if mention else "chime_in"
 
         draft = await self._gate(bot, channel, state, target, mention)
+        claimed = None
+        if draft is None and not mention:
+            claimed = self._round(bot, channel, target)
+            draft = self._claim(claimed, bot, channel, state, fresh)
+            if draft is not None:
+                claimed = None
         if draft is None:
             draft = await self._generate(bot, channel, batch, called, target, again=again)
         if draft.outcome == "would_reply" and bot.mode == "live":
@@ -768,8 +848,9 @@ class Brain:
             draft = replace(draft, voice_state="trial", reason=draft.reason + "，会用语音说")
         if draft.outcome == "would_reply" and draft.reaction is not None:
             draft = replace(draft, reaction_state="trial", reason=f"{draft.reason}，会贴 {draft.reaction}")
-        if not mention and draft.outcome in ("skipped", "failed") and not draft.maybe_sent:
-            self.arbiter.release(self._round(bot, channel, draft.target), bot.id)
+        if claimed is not None and draft.outcome in ("skipped", "failed") and not draft.maybe_sent:
+            for waiting in self.arbiter.release(claimed, bot.id, time.time()):
+                self._take_over(waiting)
         searched = f"联网查了 {draft.searches} 次" if draft.searches else ""
         if notes := [note for note in (draft.sorted_as, searched) if note]:
             draft = replace(draft, reason=f"{draft.reason}（{'；'.join(notes)}）")
@@ -862,12 +943,12 @@ class Brain:
         model, a step at a time (nest.knowledge.investigate). A sure answer is posted as a reply to the
         question, marked as read from the source; every finding goes to whoever keeps the docs."""
         assert self.knowledge is not None and draft.gap is not None and draft.project is not None
-        if self._model(bot) is None:
+        if self.models.select(bot) is None:
             await self.knowledge.finish_gap(gap_id, base.base.id, None, forward=forward)
             return
 
         async def ask(messages: list[ChatMessage], max_tokens: int) -> str:
-            completion, _, _ = await self._complete(bot, messages, max_tokens=max_tokens)
+            completion, _, _ = await self.models.complete(bot, messages, max_tokens=max_tokens)
             return completion.text
 
         finding = await self.knowledge.read_source(
@@ -924,8 +1005,8 @@ class Brain:
     ) -> Draft | None:
         """A suppressing Draft if the bot must stay quiet regardless of what it would say."""
         now = time.time()
-        if target["sender_id"] in self._our_accounts:
-            chain = await self._bot_chain(channel.channel_id)
+        if target["sender_id"] in sender_ids(self._our_accounts, channel.channel):
+            chain = await self._bot_chain(channel)
             if chain >= self.policy.bot_chain_limit:
                 return Draft("suppressed", f"bot 之间已经连续说了 {chain} 句，等真人说话")
         if now - state.last_spoke_at < channel.cooldown_seconds:
@@ -938,78 +1019,31 @@ class Brain:
         # A bot that cannot speak must not take the round from one that can: model checks come first.
         if bot.provider_id is None:
             return Draft("failed", "还没有给这个 bot 配置模型")
-        runtime = self._model(bot)
+        runtime = self.models.select(bot)
         if runtime is None:
             why = self.providers.errors.get(bot.provider_id) or "没有加载"
             return Draft("failed", f"模型 {bot.provider_id} 设置有误：{why}")
         if runtime.health.open_until > now:
             wait = runtime.health.open_until - now
             return Draft("failed", f"模型 {bot.provider_id} 连续失败，暂停中，{wait:.0f} 秒后再试")
-        if not mention:
-            holder = self.arbiter.claim(self._round(bot, channel, target), bot.id, now)
-            if holder is not None:
-                name = self.bots[holder].name if holder in self.bots else holder
-                return Draft("suppressed", f"这轮由 {name} 插话")
         return None
 
-    def _model(self, bot: BotConfig) -> ProviderRuntime | None:
-        """The model to call: the bot's own, or its backup while its own cannot take calls. Looked up each
-        time: a model may have been edited, or the bot switched to another one, while it was waiting."""
-        live = self.bots.get(bot.id) or bot
-        own = self.providers.get(live.provider_id)
-        small = self.providers.get(self.small.get(current()))
-        if small is not None and small.health.open_until <= time.time():
-            return small  # 闲聊、排日程 on a cheaper model, when one was chosen for them
-        backup = self.providers.get(live.backup_provider_id)
-        if backup is None or (own is not None and own.health.open_until <= time.time()):
-            return own
-        return backup if backup.health.open_until <= time.time() else own
+    def _claim(
+        self, key: str, bot: BotConfig, channel: BotChannel, state: ChannelState, rows: list[dict[str, Any]]
+    ) -> Draft | None:
+        """Take this chime-in round, or a suppressing Draft if another bot has it. In a group on a platform
+        this bot gets its turn when that one says nothing; in a 桌面群 each message goes to one companion."""
+        holder = self.arbiter.claim(key, bot.id, time.time())
+        if holder is None:
+            return None
+        if not is_desk_group(channel.channel):
+            self.arbiter.wait(key, Waiting(bot.id, channel.channel_id, rows, state.evaluations))
+        name = self.bots[holder].name if holder in self.bots else holder
+        return Draft("suppressed", f"这轮由 {name} 插话")
 
-    async def _complete(
-        self,
-        bot: BotConfig,
-        messages: list[ChatMessage],
-        *,
-        max_tokens: int,
-        search: bool = False,
-        tools: Sequence[Tool] = (),
-        run: ToolRunner | None = None,
-        on_text: TextSink | None = None,
-    ) -> tuple[Completion, int, ProviderRuntime]:
-        """One model call, on the backup when the bot's own model fails. Raises what the last one raised;
-        ProviderUnavailable when neither is there."""
-        runtime = self._model(bot)
-        if runtime is None:
-            raise ProviderUnavailable("这个 bot 的模型刚被移除")
-        try:
-            completion, call_id = await runtime.complete(
-                messages,
-                bot_id=bot.id,
-                max_tokens=max_tokens,
-                search=search and runtime.can_search,
-                tools=tools,
-                run=run,
-                on_text=on_text,
-            )
-        except (ProviderUnavailable, ProviderError) as exc:
-            live = self.bots.get(bot.id) or bot
-            backup = self.providers.get(live.backup_provider_id)
-            if runtime is self.providers.get(self.small.get(current())):
-                backup = self.providers.get(live.provider_id)  # the cheaper one failed: her own
-            if backup is None or backup is runtime or backup.health.open_until > time.time():
-                raise
-            log.info("%s 的模型失败（%s），改用备用模型 %s", bot.name, exc, backup.config.id)
-            runtime = backup
-            completion, call_id = await runtime.complete(
-                messages,
-                bot_id=bot.id,
-                max_tokens=max_tokens,
-                search=search and runtime.can_search,
-                tools=tools,
-                run=run,
-                on_text=on_text,
-            )
-        return completion, call_id, runtime
+    def eyes(self, bot: BotConfig) -> ProviderRuntime | None:
+        """Vision fallback for the bot's pictures."""
+        return self.models.vision(bot)
 
     @staticmethod
     def _round(bot: BotConfig, channel: BotChannel, target: dict[str, Any] | None = None) -> str:
@@ -1023,27 +1057,17 @@ class Brain:
             return f"desk:group:{channel.channel.id}:{said}:{side}"
         return f"{channel.channel.platform}:{channel.channel.kind}:{channel.channel.id}:{side}"
 
-    async def _bot_chain(self, channel_id: int) -> int:
+    async def _bot_chain(self, channel: BotChannel) -> int:
         """How many turns in a row our bots have had: a reply sent as several messages is one turn."""
         count, last = 0, None
         limit = (self.policy.bot_chain_limit + 2) * self.policy.max_reply_lines
-        for row in reversed(await self.store.recent(channel_id, limit=limit)):
-            if not (row["from_self"] or row["sender_id"] in self._our_accounts):
+        ours = sender_ids(self._our_accounts, channel.channel)
+        for row in reversed(await self.store.recent(channel.channel_id, limit=limit)):
+            if not (row["from_self"] or row["sender_id"] in ours):
                 break
             if row["sender_id"] != last:
                 count, last = count + 1, row["sender_id"]
         return count
-
-    async def _heard(
-        self, bot: BotConfig, channel_id: int, rows: list[dict[str, Any]]
-    ) -> list[dict[str, Any]]:
-        """The bot's own voice messages come back as [语音]: its decisions have the words it said."""
-        spoken = [row["external_id"] for row in rows if row["from_self"] and row["text"] == "[语音]"]
-        words = await self.repo.voiced(bot.id, channel_id, spoken) if spoken else {}
-        return [
-            row | {"text": f"（语音）{words[row['external_id']]}"} if row["external_id"] in words else row
-            for row in rows
-        ]
 
     @for_purpose("memory")
     async def _remember(self, bot: BotConfig, channel: BotChannel) -> None:
@@ -1051,55 +1075,35 @@ class Brain:
         time and after the reply, so nothing waits for it. Group chats move on and have no such note."""
         channel_id = channel.channel_id
         try:
-            summary, upto = await self.store.memory(channel_id)
+            snapshot = await self.store.memory_snapshot(channel_id)
+            if snapshot is None:
+                return
             window = await self.store.heard(channel_id, limit=self.policy.context_messages)
             if not window:
                 return
-            older = [
-                row
-                for row in await self.store.after(channel_id, upto, limit=MEMORY_MOST, heard=True)
-                if row["id"] < window[0]["id"]
-            ]
-            if len(older) < self.policy.memory_batch:
+            # The cursor is in insertion order. Never advance it past a still-visible window
+            # message, even if later ids are older backfills. Present that prefix in send order.
+            boundary = (window[0]["sent_at"], window[0]["id"])
+            older = []
+            for row in await self.store.after(channel_id, snapshot.upto_id, limit=MEMORY_MOST, heard=True):
+                if (row["sent_at"], row["id"]) >= boundary:
+                    break
+                older.append(row)
+            if not older or len(older) < self.policy.memory_batch:
                 return
-            messages = build_memory_prompt(bot_name=bot.name, summary=summary, rows=older)
-            completion, _, _ = await self._complete(bot, messages, max_tokens=self.policy.memory_max_tokens)
+            upto = older[-1]["id"]
+            older.sort(key=lambda r: (r["sent_at"], r["id"]))
+            messages = build_memory_prompt(bot_name=bot.name, summary=snapshot.summary, rows=older)
+            completion, _, _ = await self.models.complete(
+                bot, messages, max_tokens=self.policy.memory_max_tokens
+            )
             note = completion.text.strip()[: MEMORY_CHARS * 2]
-            if note:
-                await self.store.remember(channel_id, note, older[-1]["id"])
+            if note and await self.store.remember(channel_id, note, upto, expected=snapshot):
                 log.info("%s 把私聊里 %d 条旧消息记成了笔记", bot.name, len(older))
         except (ProviderUnavailable, ProviderError) as exc:
             log.info("%s 这次没整理私聊笔记：%s", bot.name, exc)
         finally:
             self._remembering.discard(channel_id)
-
-    async def _reacted(self, channel_id: int, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """The 表情回应 on each message, for the prompt (「（你贴了 👍）」)."""
-        found = await self.store.reactions(channel_id, [str(r.get("external_id") or "") for r in rows])
-        if not found:
-            return rows
-        return [
-            r | {"reacted": reacted(found[r["external_id"]])} if r.get("external_id") in found else r
-            for r in rows
-        ]
-
-    async def _quoted(
-        self, bot: BotConfig, channel_id: int, rows: list[dict[str, Any]]
-    ) -> list[dict[str, Any]]:
-        """Who and what each message replies to, for the prompt: without it a reply to an old line reads as
-        a reply to whatever came just before."""
-        out = []
-        for row in rows:
-            original = (
-                await self.store.by_external_id(channel_id, row["reply_to"]) if row.get("reply_to") else None
-            )
-            if original is None:
-                out.append(row)
-                continue
-            who = speaker(original) if original["from_self"] else original["sender_name"]
-            words = " ".join(str(original["text"] or "").split())[:QUOTE_CHARS]
-            out.append(row | {"quoted": f"{who}：{words}"})
-        return out
 
     async def _generate(
         self,
@@ -1119,12 +1123,9 @@ class Brain:
         private = _private(channel)
         lines = channel.reply_lines if self.chance() * 100 < channel.split_rate else 1  # 分条频率
         while True:
-            # Without what 上下文管理 leaves out: hidden by hand, before the 新话题, taken back in the desk
-            # chat (gone, not a message marked as taken back).
-            history = await self.store.heard(
-                channel.channel_id, limit=self.policy.context_messages + len(batch), before=batch[0]["id"]
+            context = await self.context.history(
+                bot.id, channel.channel_id, batch, self.policy.context_messages
             )
-            context = await self._heard(bot, channel.channel_id, history[-self.policy.context_messages :])
             shown = batch
             # 答题: only when someone called the bot (in a private chat every message does), and only for
             # what is not chat.
@@ -1205,13 +1206,12 @@ class Brain:
                     hide=await packs.all_pictures() if in_group and packs and not group_own else (),
                 )
             if self.screenshots is not None and not answering:
-                context, shown = await self.screenshots.noted(context, shown, bot.account_id)
+                context, shown = await self.screenshots.noted(
+                    context, shown, bot.account_id, backup=self.eyes(bot)
+                )
             if desk_group:
                 context, shown = with_files(context, shown)
-            context = await self._quoted(bot, channel.channel_id, context)
-            shown = await self._quoted(bot, channel.channel_id, shown)
-            context = await self._reacted(channel.channel_id, context)
-            shown = await self._reacted(channel.channel_id, shown)
+            context, shown = await self.context.annotate(channel.channel_id, context, shown)
             voice_asked = sing or _voice_asked(batch, called)
             speakable = await self._speakable(bot, channel, answering, voice_asked)
             glossary: list[tuple[str, str]] = []
@@ -1223,7 +1223,7 @@ class Brain:
             # Looked up on every attempt, with no await before the call: the model may have been edited
             # (its runtime swapped) or removed, or the bot switched to another one, while this evaluation
             # was waiting.
-            provider = self._model(bot)
+            provider = self.models.select(bot)
             if provider is None:
                 return Draft("failed", "这个 bot 的模型刚被移除", regenerated=regenerated, target=target)
             search = (
@@ -1270,7 +1270,7 @@ class Brain:
                 note = "\n".join(x for x in (note, AGAIN.format(said=again)) if x)
             if answering:
                 messages = build_answer_prompt(
-                    persona=self._persona(bot, channel),
+                    persona=self.persona(bot, channel),
                     bot_name=bot.name,
                     context=context,
                     batch=shown,
@@ -1303,7 +1303,7 @@ class Brain:
                 if invites:
                     note = f"{note}\n{INVITE_HINT}" if note else INVITE_HINT
                 messages = build_private_prompt(
-                    persona=self._persona(bot, channel),
+                    persona=self.persona(bot, channel),
                     bot_name=bot.name,
                     context=context,
                     batch=shown,
@@ -1327,7 +1327,7 @@ class Brain:
                 )
             else:
                 messages = build_prompt(
-                    persona=self._persona(bot, channel),
+                    persona=self.persona(bot, channel),
                     bot_name=bot.name,
                     context=context,
                     batch=shown,
@@ -1351,7 +1351,7 @@ class Brain:
                         else ""
                     ),
                     for_all=is_desk_group(channel.channel)
-                    and target["sender_id"] not in self._our_accounts
+                    and target["sender_id"] not in sender_ids(self._our_accounts, channel.channel)
                     and not target.get("from_self"),
                     react=react,
                     preset=self._preset(bot),
@@ -1364,7 +1364,7 @@ class Brain:
                 max_tokens = self.policy.private_max_tokens if private else self.policy.max_tokens
             stream = self._desk_stream(bot, channel, target, answer=answering)
             try:
-                completion, call_id, used = await self._complete(
+                completion, call_id, used = await self.models.complete(
                     bot,
                     messages,
                     max_tokens=max_tokens,
@@ -1459,7 +1459,7 @@ class Brain:
                     sorted_as=sorted_as,
                 )
 
-            later = await self.store.after(channel.channel_id, batch[-1]["id"])
+            later = await self.store.after(channel.channel_id, batch[-1]["id"], heard=True)
             current = await self.store.message(target["id"])
             recalled = bool(current and current["recalled_at"])
             followed_up = any(r["sender_id"] == target["sender_id"] and not r["from_self"] for r in later)
@@ -1472,11 +1472,14 @@ class Brain:
                 fresh = [r for r in later if not r["from_self"]]
                 if recalled:
                     batch = [r for r in batch if r["id"] != target["id"]]
-                    called = called - {target["id"]}
-                batch = (batch + fresh)[-self.policy.batch_limit :]
-                called = called | {r["id"] for r in fresh if await self._row_mentions(bot, channel, r)}
+                batch = await self.context.refresh_batch(
+                    channel.channel_id, (batch + fresh)[-self.policy.batch_limit :]
+                )
+                if not batch:
+                    return Draft("skipped", "要接的消息不在当前话题里了", target=target)
+                called = {r["id"] for r in batch if await self._row_mentions(bot, channel, r)}
                 target = next(
-                    (r for r in reversed(fresh) if r["sender_id"] == target["sender_id"]), batch[-1]
+                    (r for r in reversed(batch) if r["sender_id"] == target["sender_id"]), batch[-1]
                 )
                 continue
             if recalled:
@@ -1538,15 +1541,15 @@ class Brain:
         how many pictures had words."""
         assert self.screenshots is not None
         asked = [row for row in batch if row["id"] in called]
-        quoted = []
-        for row in asked:
-            if row.get("reply_to"):
-                found = await self.store.by_external_id(channel.channel_id, row["reply_to"])
-                if found is not None:
-                    quoted.append(found)
+        originals = await self.store.quoted(channel.channel_id, asked)
+        quoted = [originals[r["reply_to"]] for r in asked if r.get("reply_to") in originals]
         urls = pictures([*asked, *quoted])
         place = _place_of(channel)[0]
-        texts = await self.screenshots.read(urls, place=place, account=bot.account_id) if urls else []
+        texts = (
+            await self.screenshots.read(urls, place=place, account=bot.account_id, backup=self.eyes(bot))
+            if urls
+            else []
+        )
         if not texts:
             return batch, 0
         note = "\n".join(f"[截图里的字：{text}]" for text in texts)
@@ -1575,12 +1578,12 @@ class Brain:
         name = base.base.name
 
         async def ask(messages: list[ChatMessage], max_tokens: int) -> str:
-            completion, _, _ = await self._complete(bot, messages, max_tokens=max_tokens)
+            completion, _, _ = await self.models.complete(bot, messages, max_tokens=max_tokens)
             return completion.text
 
         try:
             found = await self.knowledge.retrieve(
-                base, question, sorting.keywords, ask=ask if self._model(bot) is not None else None
+                base, question, sorting.keywords, ask=ask if self.models.select(bot) is not None else None
             )
         except Exception:
             log.exception("项目资料「%s」检索失败", name)
@@ -1619,7 +1622,7 @@ class Brain:
         texts = [typed_text(row["segments"], row["text"]) for row in batch if row["id"] in called]
         if not worth_sorting(texts):
             return Sorting("chat"), "当闲聊：没有问句"
-        if self._model(bot) is None:
+        if self.models.select(bot) is None:
             return None, ""
         messages = build_sort_prompt(
             bot_name=bot.name,
@@ -1632,7 +1635,9 @@ class Brain:
             place=_place_of(channel),
         )
         try:
-            completion, _, _ = await self._complete(bot, messages, max_tokens=self.policy.sort_max_tokens)
+            completion, _, _ = await self.models.complete(
+                bot, messages, max_tokens=self.policy.sort_max_tokens
+            )
         except (ProviderUnavailable, ProviderError) as exc:
             log.info("%s 分不出是不是正经问题（%s），交给回答时判断", bot.name, exc)
             return None, ""

@@ -4,7 +4,6 @@ only if her model wants to."""
 
 from __future__ import annotations
 
-import time
 from typing import Any
 
 from nest.core.chatter import ChatterConfig, ChatterKeeper
@@ -24,11 +23,8 @@ async def companion(w: World) -> tuple[str, int]:
     return made["bot_id"], made["channel_id"]
 
 
-def keeper(w: World, config: ChatterConfig = NEVER_QUIET, offset: list[float] | None = None) -> ChatterKeeper:
-    shift = offset if offset is not None else [0.0]
-    return ChatterKeeper(
-        w.state.db, w.state.brain, w.state.desk, config=config, clock=lambda: time.time() + shift[0]
-    )
+def keeper(w: World, config: ChatterConfig = NEVER_QUIET) -> ChatterKeeper:
+    return ChatterKeeper(w.state.db, w.state.brain, w.state.desk, config=config)
 
 
 async def lines(w: World, chat: int) -> list[dict[str, Any]]:
@@ -68,13 +64,12 @@ async def test_a_line_drafted_in_the_open_sends_only_what_follows(world: World) 
 
 async def test_ignored_three_times_she_stops_for_the_day(world: World) -> None:  # noqa: F811
     bot_id, chat = await companion(world)
-    offset = [0.0]
-    chatty = keeper(world, ChatterConfig(quiet_from=0, quiet_until=0, per_hour=10), offset)
+    # No gap rather than a clock put forward: that would reach into tomorrow late in the evening.
+    chatty = keeper(world, ChatterConfig(quiet_from=0, quiet_until=0, per_hour=10, gap_seconds=0))
     for n in range(3):
         model(world).queue(f"第{n}句")
         assert (await chatty.maybe(bot_id))["said"]
         await eventually(lambda n=n: _n(world, chat, n + 1))
-        offset[0] += 700  # past the gap
     assert (await chatty.maybe(bot_id))["reason"] == "连着 3 句没人回，今天不说了"
     # Her last lines are shown to her so she says something new.
     assert "第0句" in model(world).requests[-1][1].content

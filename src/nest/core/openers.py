@@ -121,7 +121,8 @@ class OpenerKeeper:
                     else ""
                 )
                 quiet = now - float(rows[-1]["sent_at"])
-                line = await self.brain.open_group(bot, channel, mood, rows, quiet=quiet, game=game)
+                visible = await self.brain.store.heard(channel.channel_id, limit=30)
+                line = await self.brain.open_group(bot, channel, mood, visible, quiet=quiet, game=game)
                 if line is None:
                     continue
                 sent.append([bot.id, channel.channel_id, now])

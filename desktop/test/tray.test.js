@@ -3,7 +3,8 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
 
-const { summarize } = require('../src/tray')
+const withoutElectron = require('./without-electron')
+const { summarize } = withoutElectron(() => require('../src/tray'))
 
 test('accounts not online are said in words, without the amber dot', () => {
   const account = (state) => ({ status: { state } })

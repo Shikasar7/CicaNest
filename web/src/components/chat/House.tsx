@@ -4,13 +4,30 @@ import { Hand } from 'lucide-react'
 import { BotGlyph } from '@/components/BotGlyph'
 import { PetSprite, usePetSprite } from '@/components/chat/PetSprite'
 import { RoomScene } from '@/components/chat/RoomScene'
-import { DOOR, FIGURE, MAX_SHOWN, fit, seat, wander, walkMs, type Daylight, type Spot } from '@/lib/home-stage'
+import { activityOf, BEDROOM_KEY, planOf, type RoomPlan } from '@/lib/dorm'
+import {
+  DOOR,
+  FIGURE,
+  MAX_SHOWN,
+  ROOM_W,
+  fit,
+  seatOn,
+  spotsOf,
+  wanderOn,
+  walkMs,
+  type Daylight,
+  type Spot,
+  type Still,
+} from '@/lib/home-stage'
 import type { LifePerson } from '@/lib/life'
+import { useLive } from '@/lib/live'
+import { useLiveData } from '@/lib/live-data'
 import { POKED, POKED_ASLEEP, POKE_MS } from '@/lib/poke'
 import { cn } from '@/lib/utils'
 
 /** The house of the 小窝: cut open like a doll's house, the companions in it. Who is where is
- * lib/home-stage.ts; this only draws it, on the line drawings. */
+ * lib/home-stage.ts; this only draws it: each room as a picture of it as it is furnished in the 3D 小窝 (taken once,
+ * not drawn all the time), or on the line drawings where this computer cannot draw 3D. */
 
 const ASLEEP = '睡着了'
 const WANDER_MS = [12_000, 30_000]
@@ -55,6 +72,38 @@ function useSize(): [(el: HTMLElement | null) => void, { width: number; height: 
   return [ref, size]
 }
 
+/** Where things of a room are in its box: the line drawing fills it; a picture of the room sits in its middle. */
+type Stage = {
+  scale: number
+  /** Where her feet are. */
+  left: (x: number) => number
+  top: (y: number) => number
+  /** How tall she stands. */
+  figure: number
+  door: Spot
+  /** Where the picture is, if there is one. */
+  picture?: { left: number; top: number; width: number; height: number }
+}
+
+function lineStage(width: number, height: number): Stage {
+  const place = fit(width, height)
+  return { scale: place.scale, left: place.left, top: place.top, figure: FIGURE * place.scale, door: DOOR }
+}
+
+function stillStage(width: number, height: number, still: Still): Stage {
+  const scale = Math.min((width - 8) / ROOM_W, (height - 6) / still.height)
+  const [w, h] = [ROOM_W * scale, still.height * scale]
+  const [x, y] = [(width - w) / 2, Math.max(0, (height - h) / 2 + 4)]
+  return {
+    scale,
+    left: (px) => x + px * scale,
+    top: (py) => y + py * scale,
+    figure: still.figure * scale,
+    door: still.door,
+    picture: { left: x, top: y, width: w, height: h },
+  }
+}
+
 /** She is poked: what she says to it, for a moment. */
 function usePoke(lines: string[], asleep: boolean): [string, () => void] {
   const [said, setSaid] = useState('')
@@ -70,8 +119,8 @@ function usePoke(lines: string[], asleep: boolean): [string, () => void] {
 }
 
 /** Where she is now on her way to `spot`: she walks there (from the door, when she just came into the room). */
-function useWalk(spot: Spot, comesIn: boolean): { here: Spot; ms: number; back: boolean } {
-  const [walk, setWalk] = useState(() => ({ here: comesIn && !still() ? DOOR : spot, ms: 0, back: false }))
+function useWalk(spot: Spot, comesIn: boolean, door: Spot): { here: Spot; ms: number; back: boolean } {
+  const [walk, setWalk] = useState(() => ({ here: comesIn && !still() ? door : spot, ms: 0, back: false }))
   const { here } = walk
   useEffect(() => {
     if (here === spot) return
@@ -122,6 +171,7 @@ function Resident({
   person,
   spot,
   box,
+  stage,
   comesIn,
   talks,
   onPick,
@@ -129,6 +179,7 @@ function Resident({
   person: LifePerson
   spot: Spot
   box: { width: number; height: number }
+  stage: Stage
   comesIn: boolean
   talks: boolean
   onPick: (id: string) => void
@@ -136,7 +187,7 @@ function Resident({
   const asleep = person.now?.doing === ASLEEP
   const sprite = usePetSprite(person.bot_id)
   const [said, poke] = usePoke(sprite?.poked ?? NO_LINES, asleep)
-  const { here, ms, back } = useWalk(spot, comesIn)
+  const { here, ms, back } = useWalk(spot, comesIn, stage.door)
   const walking = ms > 0
   const has = useCallback((action: string) => Boolean(sprite?.actions[action]), [sprite])
   const standing = here.pose === 'stand' && !walking && !said && !asleep
@@ -150,9 +201,8 @@ function Resident({
         : here.pose === 'sit'
           ? 'sit'
           : act || 'idle'
-  const place = fit(box.width, box.height)
-  const left = place.left(here.x)
-  const height = FIGURE * place.scale
+  const left = stage.left(here.x)
+  const height = stage.figure
   // Her words keep inside the room.
   const side = left < box.width * 0.3 ? 'left-0' : left > box.width * 0.7 ? 'right-0' : 'left-1/2 -translate-x-1/2'
   const words = said || (talks && !walking ? person.now?.doing : '')
@@ -161,7 +211,7 @@ function Resident({
       className={cn('group absolute hover:!z-40 focus-within:!z-40', comesIn && 'animate-in fade-in duration-300')}
       style={{
         left,
-        top: place.top(here.y),
+        top: stage.top(here.y),
         zIndex: 10 + Math.round(here.y / 10),
         transition: walking ? `left ${ms}ms linear, top ${ms}ms linear` : undefined,
       }}
@@ -240,22 +290,37 @@ function Room({
   name,
   people,
   light,
+  still: picture,
+  blank = false,
   settled,
   onPick,
 }: {
   name: string
   people: LifePerson[]
   light: Daylight
+  /** The room as it is furnished; none: the line drawing. */
+  still?: Still
+  /** Nothing drawn yet: its picture is being taken. */
+  blank?: boolean
   settled: boolean
   onPick: (id: string) => void
 }) {
   const [ref, box] = useSize()
   const [moved, setMoved] = useState<Record<string, Spot>>({})
-  const who = people.map((p) => `${p.bot_id} ${p.now?.pose ?? 'stand'}`).join('|')
+  const spots: Spot[] = picture?.spots ?? spotsOf(name)
+  const who = people.map((p) => `${p.bot_id} ${p.now?.pose ?? 'stand'} ${p.now?.doing ?? ''}`).join('|')
   const places = useMemo(
-    () => seat(name, people.map((p) => ({ id: p.bot_id, pose: p.now?.pose ?? 'stand' })), moved),
+    () =>
+      seatOn(
+        spots as (Spot & { for?: readonly string[] })[],
+        people.slice(0, MAX_SHOWN).map((p) => {
+          const pose = p.now?.pose ?? 'stand'
+          return { id: p.bot_id, pose, for: picture ? activityOf(p.now?.doing ?? '', pose) : undefined }
+        }),
+        moved,
+      ),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `who` is what it depends on of `people`
-    [name, who, moved],
+    [spots, who, moved],
   )
   const shown = people.filter((p) => places[p.bot_id])
   const more = people.slice(MAX_SHOWN)
@@ -265,35 +330,51 @@ function Room({
     if (!ids.length || still()) return
     const timer = window.setTimeout(() => {
       const id = ids[Math.floor(Math.random() * ids.length)]
-      const to = document.hidden ? null : wander(name, places, id, Math.random)
+      const to = document.hidden ? null : wanderOn(spots, places, id, Math.random)
       // A new object either way: the next time is planned.
       setMoved(to ? { ...places, [id]: to } : { ...places })
     }, between(WANDER_MS))
     return () => window.clearTimeout(timer)
-  }, [name, places])
+  }, [spots, places])
   const asleep = people.length > 0 && people.every((p) => p.now?.doing === ASLEEP)
   const dark = light === 'night' || light === 'evening'
   const lit = dark && people.length > 0 && !asleep
   const lamp = LAMPS[name.endsWith('卧室') ? '卧室' : name]
   const place = fit(box.width, box.height)
+  const stage = picture ? stillStage(box.width, box.height, picture) : lineStage(box.width, box.height)
   return (
     <div
       ref={ref}
       className={cn('relative min-w-0 overflow-hidden transition-[flex-grow] duration-500', WALLS[light])}
       style={{ flex: `${people.length ? 1.7 : 1} 1 0` }}
     >
-      <RoomScene
-        room={name}
-        night={light === 'night'}
-        className={people.length ? 'text-foreground/30' : 'text-foreground/12'}
-      />
+      {blank ? null : picture && stage.picture ? (
+        <img
+          src={picture.picture}
+          alt=""
+          draggable={false}
+          className={cn(
+            'pointer-events-none absolute max-w-none select-none transition-[opacity,filter] duration-700',
+            !people.length && 'opacity-80 saturate-[0.8]',
+          )}
+          style={stage.picture}
+        />
+      ) : (
+        <RoomScene
+          room={name}
+          night={light === 'night'}
+          className={people.length ? 'text-foreground/30' : 'text-foreground/12'}
+        />
+      )}
       {box.height > 0 &&
+        !blank &&
         shown.map((p, n) => (
           <Resident
             key={p.bot_id}
             person={p}
             spot={places[p.bot_id]}
             box={box}
+            stage={stage}
             comesIn={settled && p.now?.doing !== ASLEEP}
             talks={n === turn && p.now?.doing !== ASLEEP}
             onPick={onPick}
@@ -306,12 +387,12 @@ function Room({
           'pointer-events-none absolute inset-0 z-50 transition-colors duration-1000',
           asleep
             ? 'bg-indigo-950/30 dark:bg-black/45'
-            : light === 'night' && !lit
+            : light === 'night' && !lit && !picture
               ? 'bg-indigo-950/15 dark:bg-black/35'
               : '',
         )}
       />
-      {lit && lamp && box.height > 0 && (
+      {lit && lamp && box.height > 0 && !picture && (
         <span
           aria-hidden
           className="pointer-events-none absolute z-[5] -translate-x-1/2 -translate-y-1/2 rounded-full bg-[radial-gradient(closest-side,color-mix(in_oklch,var(--color-amber-300)_55%,transparent),transparent)] dark:bg-[radial-gradient(closest-side,color-mix(in_oklch,var(--color-amber-300)_30%,transparent),transparent)]"
@@ -387,6 +468,67 @@ function Roof({ width }: { width?: number }) {
   )
 }
 
+// Pictures of the rooms as taken, by what they show (the room as furnished, the light, its lamps): taken again only
+// when that changes.
+const TAKEN = new Map<string, Still>()
+const TAKEN_MAX = 48
+
+/** The rooms of the house as pictures of them as they are furnished in the 3D 小窝, by room (a shared room's name,
+ * or 「卧室:」 and whose); null while they are being taken, and for good where this computer cannot draw 3D. */
+function useStills(
+  residents: LifePerson[],
+  rooms: string[],
+  light: Daylight,
+): { stills: Record<string, Still> | null; taking: boolean } {
+  const { botsVersion } = useLive()
+  const saved = useLiveData<{ rooms: Record<string, unknown> }>('/api/life/rooms', [botsVersion]).data
+  const [stills, setStills] = useState<Record<string, Still> | null>(null)
+  const [failed, setFailed] = useState(false)
+  const dark = light === 'evening' || light === 'night'
+  const up = (inside: LifePerson[]) => dark && inside.some((p) => p.now?.doing !== ASLEEP)
+  const wanted: { key: string; plan: RoomPlan; lit: boolean }[] = saved
+    ? [
+        ...rooms.map((room) => ({
+          key: room,
+          plan: planOf(room, saved.rooms[room] ?? undefined),
+          lit: up(residents.filter((p) => p.now?.room === room)),
+        })),
+        ...residents.map((p) => ({
+          key: BEDROOM_KEY + p.bot_id,
+          plan: planOf(BEDROOM_KEY + p.bot_id, saved.rooms[BEDROOM_KEY + p.bot_id] ?? undefined),
+          lit: up(p.now?.room === '卧室' ? [p] : []),
+        })),
+      ]
+    : []
+  const shots = wanted.map((w) => ({ ...w, shot: `${light} ${w.lit} ${JSON.stringify([w.plan.pieces, w.plan.look])}` }))
+  const what = shots.map((s) => `${s.key} ${s.shot}`).join('|')
+  useEffect(() => {
+    if (!what || failed) return
+    let gone = false
+    const missing = shots.filter((s) => !TAKEN.has(s.shot))
+    const done = () =>
+      !gone && setStills(Object.fromEntries(shots.map((s) => [s.key, TAKEN.get(s.shot)!])))
+    if (!missing.length) {
+      done()
+      return
+    }
+    import('@/lib/dorm-scene')
+      .then(({ roomStills }) => {
+        if (gone) return
+        const taken = roomStills(missing, light, 4 / 3, Math.min(3, Math.max(2, window.devicePixelRatio)))
+        missing.forEach((s, n) => TAKEN.set(s.shot, taken[n]))
+        while (TAKEN.size > TAKEN_MAX) TAKEN.delete(TAKEN.keys().next().value!)
+        done()
+      })
+      .catch(() => !gone && setFailed(true))
+    return () => {
+      gone = true
+    }
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- `what` is what it depends on of `shots`
+  }, [what, failed])
+  return { stills: failed ? null : stills, taking: !failed && stills === null }
+}
+
 function rows<T>(items: T[], size: number): T[][] {
   return Array.from({ length: Math.ceil(items.length / size) }, (_, n) => items.slice(n * size, (n + 1) * size))
 }
@@ -403,6 +545,7 @@ export function House({
   onPick: (id: string) => void
 }) {
   const [ref, { width }] = useSize()
+  const { stills, taking } = useStills(residents, rooms, light)
   // Who turns up in a room later comes in by the door.
   const [settled, setSettled] = useState(false)
   useEffect(() => {
@@ -411,13 +554,20 @@ export function House({
   }, [])
   const narrow = width > 0 && width < 500
   const across = narrow ? 2 : 4
-  const height = Math.round(narrow ? Math.min(230, Math.max(130, width * 0.38)) : Math.min(340, Math.max(160, width * 0.235)))
+  // The pictures of the rooms want a little more height than the line drawings.
+  const tall = stills ? 1.3 : 1
+  const height = Math.round(
+    narrow
+      ? Math.min(230 * tall, Math.max(130, width * 0.38 * tall))
+      : Math.min(340 * tall, Math.max(160, width * 0.235 * tall)),
+  )
   const upstairs = rows(residents, across)
   // A floor with few bedrooms is a smaller one, with the roof over it.
   const wide = (count: number) => (count >= (narrow ? 2 : 3) ? undefined : Math.round((count + 0.6) * height * 1.75))
   const top = upstairs.length === 1 ? wide(residents.length) : undefined
   return (
     <div ref={ref} className="pt-1">
+      {/* While the pictures are being taken (a moment): the house, not the line drawings first. */}
       {width > 0 && (
         <>
           {upstairs.length > 0 && <Roof width={top} />}
@@ -433,7 +583,9 @@ export function House({
                   name={`${p.name}的卧室`}
                   people={p.now?.room === '卧室' ? [p] : []}
                   light={light}
+                  still={stills?.[BEDROOM_KEY + p.bot_id]}
                   settled={settled}
+                  blank={taking}
                   onPick={onPick}
                 />
               ))}
@@ -448,7 +600,9 @@ export function House({
                   name={room}
                   people={residents.filter((p) => p.now?.room === room)}
                   light={light}
+                  still={stills?.[room]}
                   settled={settled}
+                  blank={taking}
                   onPick={onPick}
                 />
               ))}

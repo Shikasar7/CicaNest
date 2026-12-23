@@ -17,6 +17,8 @@ import {
 } from '@/lib/api'
 import { formatAgo, formatTime } from '@/lib/format'
 import { useBots, useLive } from '@/lib/live'
+import { beforeBoundary, beforeTopic, insertMessage } from '@/lib/catch-up'
+import { isGroupUser } from '@/lib/groups'
 import type { Bot } from '@/lib/api'
 import { cn } from '@/lib/utils'
 
@@ -66,19 +68,19 @@ const STANDING_NOTE: Record<Exclude<Standing, 'read'>, string> = {
 
 function MessageRow({
   message,
-  botNames,
+  botNumbers,
   standing,
   onEdit,
   onTopic,
 }: {
   message: Message
-  botNames: Map<string, string>
+  botNumbers: Set<string> | null
   standing: Standing
   /** 改 or 不让她们看到: answers what went wrong, '' when it went through. */
   onEdit: (message: Message, change: { text?: string; hidden?: boolean }) => Promise<string>
   onTopic: (message: Message) => Promise<string>
 }) {
-  const bot = botNames.get(message.sender_id)
+  const bot = botNumbers === null ? !isGroupUser(message) : botNumbers.has(message.sender_id)
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState('')
   const [busy, setBusy] = useState(false)
@@ -257,7 +259,7 @@ function NoteBox({ note, onSave }: { note: string; onSave: (note: string) => Pro
 
 type Row = { at: number; key: string; message?: Message; decision?: Decision }
 
-function GroupTimeline({ group, botNames }: { group: Group; botNames: Map<string, string> }) {
+function GroupTimeline({ group, botNumbers }: { group: Group; botNumbers: Set<string> | null }) {
   const { subscribe } = useLive()
   const [timeline, setTimeline] = useState<Timeline | null>(null)
   const [error, setError] = useState('')
@@ -298,7 +300,7 @@ function GroupTimeline({ group, botNames }: { group: Group; botNames: Map<string
             return { ...current, messages: current.messages.map((m) => (m.id === item.message.id ? item.message : m)) }
           }
           if (current.messages.some((m) => m.id === item.message.id)) return current
-          return { ...current, messages: [...current.messages, item.message] }
+          return { ...current, messages: insertMessage(current.messages, item.message) }
         }),
       ),
     [subscribe],
@@ -325,7 +327,7 @@ function GroupTimeline({ group, botNames }: { group: Group; botNames: Map<string
     }
   }
   const context = (view: ContextView) =>
-    setTimeline((current) => current && { ...current, topic_from: view.topic_from, window_from: view.window_from, note: view.note })
+    setTimeline((current) => current && { ...current, ...view })
   const startTopic = async (message: Message | null) => {
     try {
       context(await sendJson<ContextView>('PUT', `/api/groups/${encodeURIComponent(group.key)}/topic`, { message_id: message?.id ?? null }))
@@ -345,11 +347,14 @@ function GroupTimeline({ group, botNames }: { group: Group; botNames: Map<string
   // Each message's place in what they read: before the 新话题, out of the window, or read.
   const standing = (message: Message): Standing => {
     if (!timeline) return 'read'
-    if (timeline.topic_from !== null && message.id < timeline.topic_from) return 'past'
-    if (timeline.window_from === null || message.id < timeline.window_from) return 'old'
+    if (timeline.topic_from !== null && beforeTopic(message, timeline.topic_from, timeline.topic_at)) return 'past'
+    if (timeline.window_from === null || beforeBoundary(message, timeline.window_from, timeline.window_at)) return 'old'
     return 'read'
   }
-  const topicShown = timeline?.topic_from != null && timeline.messages.some((m) => m.id === timeline.topic_from)
+  const first = timeline?.topic_from == null ? undefined : timeline.messages.find((m) => standing(m) !== 'past')
+  const topicLine = first && timeline && (first !== timeline.messages[0] ||
+    (first.id === timeline.topic_from && (timeline.topic_at == null || timeline.topic_at === first.sent_at)))
+    ? first.id : null
   const [undoing, setUndoing] = useState(false)
 
   useLayoutEffect(() => {
@@ -368,9 +373,9 @@ function GroupTimeline({ group, botNames }: { group: Group; botNames: Map<string
         <div className="mt-1 text-xs text-muted-foreground">
           上下文管理：把鼠标放到一条消息上，可以改它的字、不让她们看到它，或者从它开始新话题。只改 nest
           里的记录，她们下次回话时生效；平台上已经发出去的消息不会变。
-          {timeline?.topic_from != null && !topicShown && (
+          {timeline?.topic_from != null && topicLine === null && (
             <>
-              {' '}现在有个新话题，开头比下面这些消息还早。
+              {' '}现在有个新话题，开头不在当前记录中。
               <Button variant="link" size="xs" className="h-auto px-0.5" onClick={() => void startTopic(null)}>
                 取消新话题
               </Button>
@@ -392,7 +397,7 @@ function GroupTimeline({ group, botNames }: { group: Group; botNames: Map<string
           {rows.map((row) =>
             row.message ? (
               <Fragment key={row.key}>
-                {row.message.id === timeline?.topic_from && (
+                {row.message.id === topicLine && (
                   <Divider>
                     <Scissors className="size-3" />
                     新话题从这里开始，往上的她们不再看
@@ -410,12 +415,12 @@ function GroupTimeline({ group, botNames }: { group: Group; botNames: Map<string
                     </Button>
                   </Divider>
                 )}
-                {row.message.id === timeline?.window_from && row.message.id !== timeline?.topic_from && (
+                {row.message.id === timeline?.window_from && row.message.id !== topicLine && (
                   <Divider>往下是她们回话时会看的最近消息{group.kind === 'private' ? '；往上的只剩旧聊天的笔记' : ''}</Divider>
                 )}
                 <MessageRow
                   message={row.message}
-                  botNames={botNames}
+                  botNumbers={botNumbers}
                   standing={standing(row.message)}
                   onEdit={edit}
                   onTopic={startTopic}
@@ -452,8 +457,12 @@ export function Messages() {
     return () => clearTimeout(timer)
   }, [channelsVersion])
 
-  const botNames = useMemo(() => new Map((bots ?? []).map((b) => [b.self_id, b.name])), [bots])
   const group = groups.find((g) => g.key === selected) ?? null
+  const botNumbers = useMemo(() => {
+    if (group?.key.startsWith('desk:group:desk-g')) return null
+    const platform = group?.key.split(':')[0]
+    return new Set((bots ?? []).filter((b) => (b.platform ?? 'qq') === platform).map((b) => b.self_id))
+  }, [group, bots])
 
   return (
     <div className="flex h-[calc(100svh-9rem)] min-h-96 overflow-hidden rounded-xl border bg-card">
@@ -462,7 +471,7 @@ export function Messages() {
         <GroupList groups={groups} selected={selected} onSelect={setSelected} />
       </aside>
       {group ? (
-        <GroupTimeline key={group.key} group={group} botNames={botNames} />
+        <GroupTimeline key={group.key} group={group} botNumbers={botNumbers} />
       ) : (
         <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">选一个群查看消息</div>
       )}

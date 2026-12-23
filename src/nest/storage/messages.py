@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import json
 import time
-from typing import Any
+from typing import Any, NamedTuple
 
 from nest.core.events import ChannelInfo, ChannelRef, MessageEvent, ReactionEvent, RecallEvent
 from nest.storage.accounts import account_id
 from nest.storage.db import Database
+from nest.storage.slang import DESK_GROUP
 
 MESSAGE_COLUMNS = (
     "id, channel_id, external_id, sender_id, sender_name, from_self, text, segments, mentions, "
@@ -16,8 +17,17 @@ MESSAGE_COLUMNS = (
 )
 # 上下文管理 (what the companions read of a chat): a message left out by hand, a desk-chat message taken
 # back (gone for good), and what came before the channel's 新话题 are not theirs to read.
+# Before the topic means earlier in time and, unless fetched later from the platform's history, stored
+# earlier too: a live line stored after the boundary is new even when another clock stamped it early.
 HEARD = """hidden_at IS NULL AND NOT (recalled_at IS NOT NULL AND external_id LIKE 'app:%')
-    AND id >= coalesce((SELECT topic_from FROM channels WHERE channels.id = messages.channel_id), 0)"""
+    AND NOT EXISTS (
+        SELECT 1 FROM channels c WHERE c.id = messages.channel_id AND c.topic_from IS NOT NULL
+          AND (messages.sent_at, messages.id) < (coalesce(c.topic_at, messages.sent_at), c.topic_from)
+          AND (messages.id < c.topic_from OR messages.source = 'backfill')
+    )"""
+# Active requests, quotes, history search and learning also exclude platform recalls.
+READABLE = f"({HEARD}) AND recalled_at IS NULL"
+BUMP_CONTEXT = "UPDATE channels SET context_revision = context_revision + 1 WHERE id = ?"
 EDIT_MAX = 4000  # characters a message may have after 改
 NOTE_MAX = 2000  # characters of a private chat's note of older talk, written by hand
 
@@ -45,28 +55,42 @@ def message_dict(row) -> dict[str, Any]:  # type: ignore[no-untyped-def]
     return data
 
 
+class MemorySnapshot(NamedTuple):
+    summary: str
+    upto_id: int
+    revision: int
+
+
+class StaleCursor(ValueError):
+    """The requested message no longer belongs to this chat."""
+
+
 class MessageStore:
     def __init__(self, db: Database) -> None:
         self.db = db
         self._channel_ids: dict[str, int] = {}
-        # Who each account was and when (identity_switches): self id -> [(at, before, after)], oldest first.
+        # A from_self row belongs to the channel owner, not every account with that sender number.
+        self._owners: dict[int, str] = {}
         self._switches: dict[str, list[tuple[float, str, str]]] = {}
 
     async def load_switches(self) -> None:
         """Read again who each account was when (after nest starts, and after a 人设方案 renames a bot)."""
         rows = await self.db.fetchall(
-            "SELECT self_id, at, before, after FROM identity_switches ORDER BY at, id"
+            "SELECT bot_id, at, before, after FROM identity_switches ORDER BY at, id"
         )
         switches: dict[str, list[tuple[float, str, str]]] = {}
         for row in rows:
-            switches.setdefault(row["self_id"], []).append((row["at"], row["before"], row["after"]))
+            switches.setdefault(row["bot_id"], []).append((row["at"], row["before"], row["after"]))
+        if switches:
+            owners = await self.db.fetchall("SELECT id, account_id FROM channels")
+            self._owners.update((r["id"], r["account_id"]) for r in owners)
         self._switches = switches
 
     def _row(self, row) -> dict[str, Any]:  # type: ignore[no-untyped-def]
         """A message as a dict; what the account itself said while it was someone else than it is now carries
         `said_as`: that one's name (shown to the model as her, not as 「你」)."""
         data = message_dict(row)
-        switches = self._switches.get(data["sender_id"]) if data["from_self"] else None
+        switches = self._switches.get(self._owners.get(data["channel_id"], "")) if data["from_self"] else None
         if switches:
             sent = data["sent_at"]
             was = switches[0][1]
@@ -93,6 +117,7 @@ class MessageStore:
         )
         assert row is not None
         self._channel_ids[ref.key] = row["id"]
+        self._owners[row["id"]] = owner
         return row["id"]
 
     async def save(self, event: MessageEvent) -> dict[str, Any] | None:
@@ -146,6 +171,8 @@ class MessageStore:
             )
             row = await cursor.fetchone()
             await cursor.close()
+            if row:
+                await conn.execute(BUMP_CONTEXT, (channel,))
         return self._row(row) if row else None
 
     async def react(self, event: ReactionEvent) -> dict[str, Any] | None:
@@ -218,6 +245,9 @@ class MessageStore:
             async with self.db.transaction() as conn:
                 await conn.execute("UPDATE channels SET name = ? WHERE id = ?", (info.name, channel))
 
+    async def has_channel(self, channel: int) -> bool:
+        return await self.db.fetchone("SELECT 1 FROM channels WHERE id = ?", (channel,)) is not None
+
     async def channels(self) -> list[dict[str, Any]]:
         rows = await self.db.fetchall(
             """SELECT c.id, c.account_id, c.kind, c.external_id, c.name, c.last_message_at,
@@ -227,12 +257,13 @@ class MessageStore:
         return [dict(row) for row in rows]
 
     async def traffic(self, since: float) -> list[dict[str, Any]]:
-        """Who got what since then, every account's chats together (nest.core.deaf); no message content."""
+        """Who got what from the platforms since then, every account's chats together (nest.core.deaf); no
+        message content. What was said in nest (ids "app:…") never went through a platform: left out."""
         rows = await self.db.fetchall(
             """SELECT c.account_id, c.kind, c.external_id, c.name,
                       m.sender_id, m.from_self, m.source, m.sent_at
                FROM channels c JOIN messages m ON m.channel_id = c.id
-               WHERE m.sent_at >= ?""",
+               WHERE m.sent_at >= ? AND m.external_id NOT LIKE 'app:%'""",
             (since,),
         )
         return [dict(row) for row in rows]
@@ -240,27 +271,57 @@ class MessageStore:
     async def recent(
         self, channel: int, *, limit: int = 50, before: int | None = None
     ) -> list[dict[str, Any]]:
-        """Newest `limit` messages of a channel (optionally older than message id `before`), oldest first."""
+        """Newest messages first by page; within a page, oldest first."""
+        return await self._page(channel, limit, before, heard=False)
+
+    async def heard(
+        self, channel: int, *, limit: int = 50, before: int | tuple[float, int] | None = None
+    ) -> list[dict[str, Any]]:
+        """Like recent, without what 上下文管理 leaves out. A missed mention can have a time key
+        but no local copy, so the brain can pass the key directly."""
+        return await self._page(channel, limit, before, heard=True)
+
+    async def _page(
+        self, channel: int, limit: int, before: int | tuple[float, int] | None, *, heard: bool
+    ) -> list[dict[str, Any]]:
+        if isinstance(before, int):
+            anchor = await self.db.fetchone(
+                "SELECT sent_at FROM messages WHERE channel_id = ? AND id = ?", (channel, before)
+            )
+            if anchor is None:
+                raise StaleCursor(before)
+            before = (anchor["sent_at"], before)
+        cutoff = "AND (sent_at, id) < (?, ?)" if before is not None else ""
         rows = await self.db.fetchall(
             f"""SELECT {MESSAGE_COLUMNS} FROM messages
-                WHERE channel_id = ? AND (? IS NULL OR id < ?)
+                WHERE channel_id = ? {cutoff} {f"AND {HEARD}" if heard else ""}
                 ORDER BY sent_at DESC, id DESC LIMIT ?""",
-            (channel, before, before, limit),
+            (channel, *(before or ()), limit),
         )
         return [self._row(row) for row in reversed(rows)]
 
-    async def heard(
-        self, channel: int, *, limit: int = 50, before: int | None = None
-    ) -> list[dict[str, Any]]:
-        """What the companions read of a channel: like `recent`, without what 上下文管理 leaves out (hidden by
-        hand, before the 新话题, taken back in the desk chat)."""
+    async def readable_by_id(self, ids: list[int]) -> dict[int, dict[str, Any]]:
+        """Refresh pending messages, including catch-up copies stored by a different account."""
+        if not ids:
+            return {}
         rows = await self.db.fetchall(
             f"""SELECT {MESSAGE_COLUMNS} FROM messages
-                WHERE channel_id = ? AND (? IS NULL OR id < ?) AND {HEARD}
-                ORDER BY sent_at DESC, id DESC LIMIT ?""",
-            (channel, before, before, limit),
+                WHERE id IN ({",".join("?" * len(ids))}) AND {READABLE}""",
+            ids,
         )
-        return [self._row(row) for row in reversed(rows)]
+        return {row["id"]: self._row(row) for row in rows}
+
+    async def quoted(self, channel: int, batch: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        """Visible originals for both text and picture quotes. External IDs are channel-local."""
+        ids = list(dict.fromkeys(row["reply_to"] for row in batch if row.get("reply_to")))
+        if not ids:
+            return {}
+        rows = await self.db.fetchall(
+            f"""SELECT {MESSAGE_COLUMNS} FROM messages
+                WHERE channel_id = ? AND external_id IN ({",".join("?" * len(ids))}) AND {READABLE}""",
+            (channel, *ids),
+        )
+        return {row["external_id"]: self._row(row) for row in rows}
 
     async def after(
         self, channel: int, message_id: int, *, limit: int = 50, heard: bool = False
@@ -287,9 +348,9 @@ class MessageStore:
                 JOIN channels here ON here.id = ?
                 WHERE m.external_id = ? AND m.id != ? AND here.kind != 'private'
                   AND c.kind = here.kind AND c.external_id = here.external_id
-                  AND substr(c.account_id, 1, instr(c.account_id, ':'))
-                      = substr(here.account_id, 1, instr(here.account_id, ':'))""",
-            (row["channel_id"], row["external_id"], message_id),
+                  AND (here.external_id GLOB ? OR substr(c.account_id, 1, instr(c.account_id, ':'))
+                      = substr(here.account_id, 1, instr(here.account_id, ':')))""",
+            (row["channel_id"], row["external_id"], message_id, f"{DESK_GROUP}*"),
         )
         return [row, *(self._row(r) for r in rows)]
 
@@ -304,6 +365,7 @@ class MessageStore:
                     f"UPDATE messages SET hidden_at = ? WHERE id IN ({','.join('?' * len(ids))})",
                     (time.time() if hidden else None, *ids),
                 )
+                await conn.executemany(BUMP_CONTEXT, [(r["channel_id"],) for r in copies])
         return [row for row in [await self.message(row["id"]) for row in copies] if row]
 
     async def edit(self, message_id: int, text: str) -> list[dict[str, Any]]:
@@ -319,34 +381,37 @@ class MessageStore:
                     "UPDATE messages SET text = ?, segments = ?, edited_at = ? WHERE id = ?",
                     (text, json.dumps(segments, ensure_ascii=False), now, row["id"]),
                 )
+                await conn.execute(BUMP_CONTEXT, (row["channel_id"],))
         return [row for row in [await self.message(row["id"]) for row in copies] if row]
 
     async def topic_from(self, channel: int) -> int | None:
-        row = await self.db.fetchone("SELECT topic_from FROM channels WHERE id = ?", (channel,))
-        return row["topic_from"] if row else None
+        return (await self.topic_boundary(channel))[0]
+
+    async def topic_boundary(self, channel: int) -> tuple[int | None, float | None]:
+        row = await self.db.fetchone("SELECT topic_from, topic_at FROM channels WHERE id = ?", (channel,))
+        return (row["topic_from"], row["topic_at"]) if row else (None, None)
 
     async def start_topic(self, message_id: int | None, channels: list[int]) -> None:
-        """新话题: in each of `channels` (one place as our accounts see it), the companions read from this
-        message on (its copy there, or the first message after it); None reads all of it again. Setting one
-        clears a private chat's note of older talk, which would carry the old topic on."""
-        anchor = await self.message(message_id) if message_id is not None else None
+        """Use each local copy's time key, or the source key where no copy exists.
+        Clearing or moving the boundary also clears the old conversation note."""
         async with self.db.transaction() as conn:
+            anchor = await self.message(message_id) if message_id is not None else None
+            if message_id is not None and anchor is None:
+                raise StaleCursor(message_id)
             for channel in channels:
-                start = None
+                start = stamp = None
                 if anchor is not None:
-                    cursor = await conn.execute(
-                        """SELECT coalesce(
-                               (SELECT id FROM messages
-                                WHERE channel_id = ? AND (external_id = ? OR sent_at >= ?)
-                                ORDER BY external_id = ? DESC, sent_at, id LIMIT 1),
-                               -- Nothing from then on here yet: whatever comes next starts it.
-                               (SELECT coalesce(max(id), 0) + 1 FROM messages))""",
-                        (channel, anchor["external_id"], anchor["sent_at"], anchor["external_id"]),
+                    local = await self.db.fetchone(
+                        "SELECT id, sent_at FROM messages WHERE channel_id = ? AND external_id = ?",
+                        (channel, anchor["external_id"]),
                     )
-                    found = await cursor.fetchone()
-                    await cursor.close()
-                    start = found[0]
-                await conn.execute("UPDATE channels SET topic_from = ? WHERE id = ?", (start, channel))
+                    key = local or anchor
+                    start, stamp = key["id"], key["sent_at"]
+                await conn.execute(
+                    """UPDATE channels SET topic_from = ?, topic_at = ?,
+                         context_revision = context_revision + 1 WHERE id = ?""",
+                    (start, stamp, channel),
+                )
                 await conn.execute("DELETE FROM channel_memories WHERE channel_id = ?", (channel,))
 
     async def memory(self, channel: int) -> tuple[str, int]:
@@ -356,29 +421,49 @@ class MessageStore:
         )
         return (row["summary"], row["upto_id"]) if row else ("", 0)
 
-    async def remember(self, channel: int, summary: str, upto_id: int) -> None:
+    async def memory_snapshot(self, channel: int) -> MemorySnapshot | None:
+        row = await self.db.fetchone(
+            """SELECT coalesce(m.summary, ''), coalesce(m.upto_id, 0), c.context_revision
+               FROM channels c LEFT JOIN channel_memories m ON m.channel_id = c.id WHERE c.id = ?""",
+            (channel,),
+        )
+        return MemorySnapshot(*row) if row else None
+
+    async def remember(
+        self,
+        channel: int,
+        summary: str,
+        upto_id: int | None = None,
+        *,
+        expected: MemorySnapshot | None = None,
+    ) -> bool:
+        """Manual notes keep the current cursor. Automatic notes commit only against their input version."""
         async with self.db.transaction() as conn:
+            current = await self.memory_snapshot(channel)
+            if current is None or (expected is not None and current != expected):
+                return False
+            await conn.execute(BUMP_CONTEXT, (channel,))
             await conn.execute(
                 """INSERT INTO channel_memories (channel_id, summary, upto_id, updated_at) VALUES (?, ?, ?, ?)
                    ON CONFLICT (channel_id) DO UPDATE SET summary = excluded.summary,
                        upto_id = excluded.upto_id, updated_at = excluded.updated_at""",
-                (channel, summary, upto_id, time.time()),
+                (channel, summary, current.upto_id if upto_id is None else upto_id, time.time()),
             )
+            return True
 
     async def search(
         self, channel: int, *, words: list[str], links: bool, before: int, limit: int = 30
     ) -> list[dict[str, Any]]:
         """答题's look through the chat log: the newest `limit` messages of a channel older than message id
         `before` that contain one of `words` (in the text or in a shared card) or, with `links`, carry a
-        link or a card; oldest first. Recalled messages, and those hidden by hand (上下文管理), are left
-        out."""
+        link or a card; oldest first. Recalled messages and everything excluded by 上下文管理 are left out."""
         found: dict[int, dict[str, Any]] = {}
         likes = [f"%{_escape_like(word)}%" for word in words if word.strip()]
         if likes:
             matches = " OR ".join("text LIKE ? ESCAPE '\\' OR segments LIKE ? ESCAPE '\\'" for _ in likes)
             rows = await self.db.fetchall(
                 f"""SELECT {MESSAGE_COLUMNS} FROM messages
-                    WHERE channel_id = ? AND id < ? AND recalled_at IS NULL AND hidden_at IS NULL
+                    WHERE channel_id = ? AND id < ? AND {READABLE}
                       AND ({matches})
                     ORDER BY sent_at DESC, id DESC LIMIT ?""",
                 (channel, before, *[like for like in likes for _ in (0, 1)], limit),
@@ -387,7 +472,7 @@ class MessageStore:
         if links:
             rows = await self.db.fetchall(
                 f"""SELECT {MESSAGE_COLUMNS} FROM messages
-                    WHERE channel_id = ? AND id < ? AND recalled_at IS NULL AND hidden_at IS NULL
+                    WHERE channel_id = ? AND id < ? AND {READABLE}
                       AND (text LIKE '%http%' OR segments LIKE '%"type": "json"%'
                            OR segments LIKE '%"type": "share"%')
                     ORDER BY sent_at DESC, id DESC LIMIT ?""",
@@ -431,11 +516,24 @@ class MessageStore:
         marks = ",".join("?" * len(exclude)) or "SELECT NULL WHERE 0"  # NOT IN (NULL) matches nothing
         rows = await self.db.fetchall(
             f"""SELECT {MESSAGE_COLUMNS} FROM messages
-                WHERE channel_id = ? AND sent_at > ? AND from_self = 0 AND sender_id NOT IN ({marks})
+                WHERE channel_id = ? AND sent_at > ? AND {READABLE}
+                  AND from_self = 0 AND sender_id NOT IN ({marks})
                 ORDER BY sent_at DESC, id DESC LIMIT ?""",
             (channel, since, *sorted(exclude), limit),
         )
         return [self._row(row) for row in reversed(rows)]
+
+    async def for_learning(
+        self, channel: int, since: float, *, limit: int, text_only: bool = False
+    ) -> list[dict[str, Any]]:
+        """Eligible lines for memory and draft extraction. Filter before applying the batch limit."""
+        words = "AND trim(text) <> ''" if text_only else ""
+        rows = await self.db.fetchall(
+            f"""SELECT {MESSAGE_COLUMNS} FROM messages WHERE channel_id = ? AND sent_at > ?
+                AND {READABLE} {words} ORDER BY sent_at, id LIMIT ?""",
+            (channel, since, limit),
+        )
+        return [self._row(row) for row in rows]
 
     async def since(self, channel: int, since: float, *, limit: int) -> list[dict[str, Any]]:
         """The first `limit` messages of a channel sent after `since`, everyone's (ours too), oldest first."""
@@ -450,7 +548,8 @@ class MessageStore:
         marks = ",".join("?" * len(exclude)) or "SELECT NULL WHERE 0"  # NOT IN (NULL) matches nothing
         row = await self.db.fetchone(
             f"""SELECT count(*) FROM messages
-                WHERE channel_id = ? AND sent_at > ? AND from_self = 0 AND sender_id NOT IN ({marks})""",
+                WHERE channel_id = ? AND sent_at > ? AND {READABLE}
+                  AND from_self = 0 AND sender_id NOT IN ({marks})""",
             (channel, since, *sorted(exclude)),
         )
         return int(row[0]) if row else 0
@@ -460,13 +559,13 @@ class MessageStore:
     ) -> list[dict[str, Any]]:
         """Messages of one group that @ `uin`, oldest first, as every one of our accounts stored them: one
         that was offline can see here what the others received."""
-        columns = ", ".join(f"m.{name.strip()}" for name in MESSAGE_COLUMNS.split(","))
         rows = await self.db.fetchall(
-            f"""SELECT {columns} FROM messages m JOIN channels c ON c.id = m.channel_id
-                WHERE c.kind = 'group' AND c.external_id = ? AND c.account_id LIKE ?
-                  AND m.sent_at > ? AND m.sent_at < ? AND m.recalled_at IS NULL
-                  AND EXISTS (SELECT 1 FROM json_each(m.mentions) WHERE value = ?)
-                ORDER BY m.sent_at, m.id""",
+            f"""SELECT {MESSAGE_COLUMNS} FROM messages
+                WHERE channel_id IN (SELECT id FROM channels
+                    WHERE kind = 'group' AND external_id = ? AND account_id LIKE ?)
+                  AND sent_at > ? AND sent_at < ? AND {READABLE}
+                  AND EXISTS (SELECT 1 FROM json_each(messages.mentions) WHERE value = ?)
+                ORDER BY sent_at, id""",
             (group_id, f"{platform}:%", after, before, uin),
         )
         return [self._row(row) for row in rows]
@@ -485,6 +584,11 @@ class MessageStore:
 
     async def purge(self, older_than: float) -> int:
         async with self.db.transaction() as conn:
+            await conn.execute(
+                """UPDATE channels SET context_revision = context_revision + 1
+                   WHERE id IN (SELECT channel_id FROM messages WHERE received_at < ?)""",
+                (older_than,),
+            )
             cursor = await conn.execute("DELETE FROM messages WHERE received_at < ?", (older_than,))
             deleted = cursor.rowcount
             await cursor.close()

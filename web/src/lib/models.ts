@@ -48,7 +48,7 @@ export const KIND_OPTIONS: Record<ProviderKind, string[]> = {
   openai_responses: ['proxy', 'timeout', 'extra_body', 'input_format'],
   anthropic: ['proxy', 'timeout', 'extra_body', 'auth_header', 'effort', 'web_search'],
   gemini: ['proxy', 'timeout', 'temperature', 'extra_body', 'effort'],
-  codex: ['proxy', 'timeout', 'auth_file'],
+  codex: ['proxy', 'timeout', 'auth_file', 'effort'],
 }
 
 export const OPTION_LABEL: Record<string, string> = {
@@ -66,8 +66,15 @@ export const OPTION_LABEL: Record<string, string> = {
 
 export const EFFORT_LABEL = { low: '低', medium: '中', high: '高' } as const
 
-export function effortOf(value: unknown): keyof typeof EFFORT_LABEL {
-  return value === 'medium' || value === 'high' ? value : 'low'
+export type Effort = keyof typeof EFFORT_LABEL
+
+/** What a kind uses when no 思考档 is stored: low, except Codex, where '' leaves it to OpenAI's default. */
+export function defaultEffort(kind: ProviderKind): Effort | '' {
+  return kind === 'codex' ? '' : 'low'
+}
+
+export function effortOf(value: unknown, kind: ProviderKind): Effort | '' {
+  return value === 'low' || value === 'medium' || value === 'high' ? value : defaultEffort(kind)
 }
 
 /** Request fields nest sets itself, so 额外参数 may not contain them. */

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import signal
 import socket
 import subprocess
 import sys
@@ -61,14 +62,19 @@ async def test_server_exits_with_console_stream_open(tmp_path: Path, monkeypatch
     # The bug: uvicorn waited forever for the console's open event stream, so the app's shutdown never ran
     # and a "stopped" nest kept its QQ connections (and would have kept replying).
     monkeypatch.setattr(cli, "GRACEFUL_SECONDS", 1)
-    stopped: list[bool] = []
-    original_stop = Hub.stop
+    stopped: list[str] = []
+    original = {"disconnect": Hub.disconnect, "finish": Hub.finish}
 
-    async def recording_stop(self: Hub) -> None:
-        stopped.append(True)
-        await original_stop(self)
+    async def disconnect(self: Hub) -> None:
+        await original["disconnect"](self)
+        stopped.append("disconnect")
 
-    monkeypatch.setattr(Hub, "stop", recording_stop)
+    async def finish(self: Hub) -> None:
+        await original["finish"](self)
+        stopped.append("finish")
+
+    monkeypatch.setattr(Hub, "disconnect", disconnect)
+    monkeypatch.setattr(Hub, "finish", finish)
     sock = free_socket()
     settings = Settings(home=tmp_path, port=sock.getsockname()[1], _env_file=None)
     server = cli.make_server(create_app(settings, token=TOKEN))
@@ -88,7 +94,7 @@ async def test_server_exits_with_console_stream_open(tmp_path: Path, monkeypatch
         if not serving.done():
             serving.cancel()
         sock.close()
-    assert stopped == [True]
+    assert stopped == ["disconnect", "finish"]
 
 
 async def test_shutdown_request_ends_console_streams_itself(
@@ -249,3 +255,51 @@ def test_stop_mine_finds_the_nest_by_its_python_and_folder(
     monkeypatch.setattr(cli, "stop", lambda settings: stopped.append(settings) or 0)
     assert cli.main(["stop", "--mine"]) == 0
     assert [(s.home, s.port) for s in stopped] == [(home, 18877)]
+
+
+async def _stops_at_once_with_requests_held_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, by_signal: bool
+) -> None:
+    # Open: the console's live stream and the PC's wait for steps (held up to 25 s). With no cap on the
+    # graceful shutdown, either one kept open would keep the server from ever stopping.
+    monkeypatch.setattr(cli, "GRACEFUL_SECONDS", None)
+    sock = free_socket()
+    settings = Settings(home=tmp_path, port=sock.getsockname()[1], _env_file=None)
+    server: list = []
+    app = create_app(settings, token=TOKEN, request_shutdown=lambda: setattr(server[0], "should_exit", True))
+    server.append(cli.make_server(app))
+    serving = asyncio.create_task(server[0].serve(sockets=[sock]))
+    try:
+        await eventually(lambda: server[0].started)
+        async with (
+            httpx.AsyncClient(trust_env=False, timeout=30) as http,
+            http.stream("GET", settings.base_url + "/api/events", headers=AUTH) as stream,
+        ):
+            chunks = stream.aiter_text()
+            assert "hello" in await anext(chunks)
+            asks = settings.base_url + "/api/executor/requests"
+            polled = asyncio.create_task(http.get(asks, params={"device": "PC-1"}, headers=AUTH))
+            await eventually(lambda: app.state.executor.device == "PC-1")
+            if by_signal:
+                server[0].handle_exit(signal.SIGINT, None)
+                server[0]._captured_signals.clear()  # else serve() raises it again once it is done
+            else:
+                assert (await http.post(settings.base_url + "/api/shutdown", headers=AUTH)).status_code == 200
+            assert (await asyncio.wait_for(polled, 3)).json()["requests"] == []
+            assert "event: closed" in "".join([chunk async for chunk in chunks])
+            await asyncio.wait_for(asyncio.shield(serving), 3)
+    finally:
+        server[0].should_exit = True
+        if not serving.done():
+            serving.cancel()
+        sock.close()
+
+
+async def test_nest_stop_ends_the_requests_held_open(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    await _stops_at_once_with_requests_held_open(tmp_path, monkeypatch, by_signal=False)
+
+
+async def test_a_stop_signal_ends_the_requests_held_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _stops_at_once_with_requests_held_open(tmp_path, monkeypatch, by_signal=True)

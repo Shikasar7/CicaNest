@@ -136,6 +136,7 @@ class OneBotAdapter:
         self._task: asyncio.Task | None = None
         self._ws: Any = None
         self._stopping = False
+        self._wake = asyncio.Event()  # see retry_now
         self._seen_live: set[str] = set()  # live message ids, only tracked while a backfill runs
         self._backfilling = False
         self.skipped_frames = 0
@@ -164,6 +165,10 @@ class OneBotAdapter:
             self._task = None
         await self._http.aclose()
         self._set_status("stopped", "已停止")
+
+    def retry_now(self) -> None:
+        """QQ is known to be back: end the wait before the next attempt."""
+        self._wake.set()
 
     async def perform(self, action: Action) -> ActionResult:
         """Send a message. "failed" = it certainly did not go out; "unknown" = it may have. Never retried."""
@@ -360,7 +365,9 @@ class OneBotAdapter:
                 break
             wait = self._backoff.next(time.monotonic() - started)
             self._set_status(state, f"{detail}；{wait:.0f} 秒后重试" if wait >= 1 else detail)
-            await asyncio.sleep(wait)
+            self._wake.clear()
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._wake.wait(), wait)
 
     async def _session(self, emit: EventSink) -> None:
         login = await self.call("get_login_info")

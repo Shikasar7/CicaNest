@@ -610,7 +610,7 @@ class GameKeeper:
                 stickers=sketch.STICKERS.format(listed=listed) if listed else "",
             )
             messages = [ChatMessage("system", self._soup_system(live, chat)), ChatMessage("user", ask)]
-            completion, _, _ = await self.brain._complete(live, messages, max_tokens=MAX_TOKENS)
+            completion, _, _ = await self.brain.models.complete(live, messages, max_tokens=MAX_TOKENS)
             words, picked = split_sticker(completion.text, offered)
             line = _line(words)
             sticker = {"id": choices[picked - 1]["id"], "label": offered[picked - 1]} if picked else None
@@ -651,7 +651,14 @@ class GameKeeper:
                 png = await asyncio.to_thread(path.read_bytes)
                 looked = [ChatMessage("user", sketch.LOOK, images=(data_url(png),))]
                 try:
-                    seen, _ = await eyes.complete(looked, bot_id=bot.id, max_tokens=sketch.LOOK_TOKENS)
+                    try:
+                        seen, _ = await eyes.complete(looked, bot_id=bot.id, max_tokens=sketch.LOOK_TOKENS)
+                    except (ProviderUnavailable, ProviderError) as exc:
+                        own = self.brain.eyes(bot)
+                        if own is None or own is eyes:
+                            raise
+                        log.info("识图模型没看成（%s），改用 %s", exc, own.config.id)
+                        seen, _ = await own.complete(looked, bot_id=bot.id, max_tokens=sketch.LOOK_TOKENS)
                 except (ProviderUnavailable, ProviderError) as exc:
                     seen, error = None, f"识图模型没看清这幅画：{exc}"
                 if seen is not None and seen.text.strip():
@@ -672,7 +679,7 @@ class GameKeeper:
                     ]
                     for _ in range(2):  # once more when what came back could not be read
                         try:
-                            done, _, _ = await self.brain._complete(
+                            done, _, _ = await self.brain.models.complete(
                                 live, messages, max_tokens=sketch.GUESS_TOKENS
                             )
                         except (ProviderUnavailable, ProviderError) as exc:
@@ -785,7 +792,7 @@ class GameKeeper:
     # -- 海龟汤 ----------------------------------------------------------------------------------------
 
     def _soup_system(self, bot: BotConfig, chat: BotChannel) -> str:
-        return self.brain._persona(bot, chat) or f"你是{bot.name}。"
+        return self.brain.persona(bot, chat) or f"你是{bot.name}。"
 
     @for_purpose("game")
     async def _cook(self, bot: BotConfig, chat: BotChannel, game_id: int) -> None:
@@ -802,7 +809,9 @@ class GameKeeper:
             )
             messages = [ChatMessage("system", self._soup_system(live, chat)), ChatMessage("user", ask)]
             try:
-                completion, _, _ = await self.brain._complete(live, messages, max_tokens=soup.COOK_TOKENS)
+                completion, _, _ = await self.brain.models.complete(
+                    live, messages, max_tokens=soup.COOK_TOKENS
+                )
                 puzzle = soup.read_puzzle(completion.text)
                 error = "" if puzzle else f"{live.name}出的题没写完整，再来一次吧"
             except (ProviderUnavailable, ProviderError) as exc:
@@ -884,7 +893,7 @@ class GameKeeper:
             messages = [ChatMessage("system", self._soup_system(live, chat)), ChatMessage("user", ask)]
             for _ in range(2):  # once more when what came back could not be read
                 try:
-                    completion, _, _ = await self.brain._complete(
+                    completion, _, _ = await self.brain.models.complete(
                         live, messages, max_tokens=soup.JUDGE_TOKENS
                     )
                 except (ProviderUnavailable, ProviderError) as exc:
@@ -1015,11 +1024,11 @@ class GameKeeper:
                 stickers=STICKERS.format(listed=listed) if listed else "",
             )
             messages = [
-                ChatMessage("system", self.brain._persona(live, chat) or f"你是{live.name}。"),
+                ChatMessage("system", self.brain.persona(live, chat) or f"你是{live.name}。"),
                 ChatMessage("user", ask),
             ]
             try:
-                completion, _, _ = await self.brain._complete(live, messages, max_tokens=MAX_TOKENS)
+                completion, _, _ = await self.brain.models.complete(live, messages, max_tokens=MAX_TOKENS)
             except (ProviderUnavailable, ProviderError) as exc:
                 log.info("%s 下棋时想说句话，模型没回（%s）", live.name, exc)
                 return

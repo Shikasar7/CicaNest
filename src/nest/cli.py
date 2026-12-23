@@ -21,6 +21,7 @@ import webbrowser
 import zipfile
 from collections.abc import Callable
 from pathlib import Path
+from types import FrameType
 
 import httpx
 import psutil
@@ -28,6 +29,7 @@ import uvicorn
 
 from nest import __version__, hints, service
 from nest.api.auth import new_token
+from nest.api.routes_system import end_long_requests
 from nest.app import create_app
 from nest.config import Settings
 from nest.core import ed25519
@@ -81,8 +83,25 @@ def lock_for(settings: Settings) -> InstanceLock:
     return InstanceLock(settings.data_dir / "nest.lock")
 
 
+class Server(uvicorn.Server):
+    """uvicorn's server, which on a stop signal (Ctrl+C, the service manager) first ends the requests nest
+    holds open, as `nest stop` does: else it would wait GRACEFUL_SECONDS for them and then cut them off."""
+
+    loop: asyncio.AbstractEventLoop | None = None
+
+    async def serve(self, sockets: list[socket.socket] | None = None) -> None:
+        self.loop = asyncio.get_running_loop()
+        await super().serve(sockets=sockets)
+
+    def handle_exit(self, sig: int, frame: FrameType | None) -> None:
+        super().handle_exit(sig, frame)
+        # A signal handler: the loop is told through its own thread-safe door.
+        if self.loop is not None and not self.loop.is_closed():
+            self.loop.call_soon_threadsafe(end_long_requests, self.config.app)
+
+
 def make_server(app) -> uvicorn.Server:  # type: ignore[no-untyped-def]
-    return uvicorn.Server(
+    return Server(
         uvicorn.Config(
             app,
             log_config=None,

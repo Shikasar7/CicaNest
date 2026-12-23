@@ -5,6 +5,7 @@ import { AvatarCropper } from '@/components/bots/AvatarCropper'
 import { BedroomField } from '@/components/chat/BedroomField'
 import { ModelSelect } from '@/components/chat/ModelSelect'
 import { Samples } from '@/components/chat/Samples'
+import { SkillTexts } from '@/components/SkillTexts'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -16,7 +17,6 @@ import { useLive, useProviders } from '@/lib/live'
 import { usable } from '@/lib/models'
 import { readPicture } from '@/lib/pictures'
 import { cn } from '@/lib/utils'
-import { SkillTexts } from '@/pages/Plugins'
 
 /** 新伙伴 / 搬一个进来 (伙伴模式). A new companion lives only on the desk: a name and a model are enough. Bringing
  * one in reads her keepsake (.md / .txt / .zip), lets a model draft her persona and what to remember of you,

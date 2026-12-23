@@ -10,9 +10,9 @@ from pathlib import Path
 
 import pytest
 
-from nest.core.brain import Brain, Draft, Policy, _opening
+from nest.core.brain import Arbiter, Brain, Draft, Policy, Waiting, _opening
 from nest.core.broadcast import Broadcaster
-from nest.core.events import CaughtUp, ChannelRef, MessageEvent, Segment
+from nest.core.events import CaughtUp, ChannelRef, MemberJoined, MessageEvent, Segment
 from nest.core.prompt import MISSED_NOTE, after_drafting, build_prompt, clean_reply, says_skip
 from nest.llm.base import ProviderError
 from nest.llm.runtime import ProviderRegistry, ProviderRuntime
@@ -239,6 +239,32 @@ async def test_occasional_chime_in_goes_to_exactly_one_bot(world: World) -> None
     winner = BOTS[speakers[0]["bot_id"].split(":")[1]]
     assert len(held) == 2 and all(d["reason"] == f"这轮由 {winner} 插话" for d in held)
     assert sum(len(p.requests) for p in world.providers.values()) == 1
+
+
+async def test_when_every_bot_passes_the_round_ends(world: World) -> None:
+    await set_activity(world, "occasional")  # every model says SKIP
+    for provider in world.providers.values():
+        provider.delay = 0.1
+    for text in ("今天好热", "热死了", "空调开起来"):
+        await world.say(text)
+    await asyncio.sleep(1.5)
+    assert [len(p.requests) for p in world.providers.values()] == [1, 1, 1]
+    assert {d["outcome"] for d in await world.decisions()} == {"skipped", "suppressed"}
+
+
+def test_a_round_passes_to_those_waiting_only_while_it_lasts() -> None:
+    arbiter = Arbiter(30)
+    waiting = Waiting("b", 1, [], 1)
+    assert arbiter.claim("g", "a", 100) is None and arbiter.claim("g", "b", 101) == "a"
+    arbiter.wait("g", waiting)
+    assert arbiter.release("g", "b", 102) == []  # not the holder
+    assert arbiter.release("g", "a", 110) == [waiting] and arbiter.claim("g", "b", 110) is None
+    arbiter.wait("g", waiting)
+    assert arbiter.release("g", "b", 141) == []  # too late to answer those messages
+    assert arbiter.claim("g", "a", 141) is None
+    arbiter.wait("g", waiting)
+    assert arbiter.claim("g", "a", 150) is None  # a new round of the same bot: the old wait is over
+    assert arbiter.release("g", "a", 151) == []
 
 
 @pytest.mark.parametrize(
@@ -648,7 +674,7 @@ async def test_a_bot_whose_model_is_paused_does_not_take_the_round(world: World)
     assert outcomes["qq:10002"][0] == "failed" and "暂停中" in outcomes["qq:10002"][1]
 
 
-async def test_a_bot_that_says_nothing_releases_the_round(world: World) -> None:
+async def test_a_bot_that_says_nothing_leaves_the_round_to_the_one_it_held_back(world: World) -> None:
     await set_activity(world, "occasional", ["10001", "10002"])
     world.providers["10001"].queue("SKIP")
     # Holds the round while 10002 asks for it: long enough for a slow CI runner to get 10002 there first.
@@ -663,14 +689,37 @@ async def test_a_bot_that_says_nothing_releases_the_round(world: World) -> None:
     await eventually(lambda: world.providers["10001"].requests)
     for text in texts:
         await world.say(text, accounts=["10002"])
-    first = await world.settle(2)
-    assert {d["bot_id"]: d["outcome"] for d in first} == {"qq:10001": "skipped", "qq:10002": "suppressed"}
-    # Within the 30 s window 10002 asks again (alone, so nothing races it): had 10001 kept the round, 10002
-    # would be refused.
-    for text in ("还是热", "开了也热", "唉"):
+    # Nobody says anything more: 10002 considers the very messages it was kept from, once.
+    decisions = await world.settle(3)
+    outcomes = {
+        uin: [d["outcome"] for d in decisions if d["bot_id"] == f"qq:{uin}"] for uin in ("10001", "10002")
+    }
+    assert outcomes == {"10001": ["skipped"], "10002": ["suppressed", "would_reply"]}
+    [(_, user)] = world.providers["10002"].requests
+    assert all(text in user.content for text in texts)
+    await asyncio.sleep(0.5)
+    assert len(await world.decisions()) == 3
+
+
+async def test_a_bot_that_spoke_meanwhile_does_not_take_the_round_over(world: World) -> None:
+    await set_activity(world, "occasional", ["10001", "10002"])
+    world.providers["10001"].delay = 1.5  # says SKIP
+    world.providers["10002"].queue("在呢", "又来一句")
+    texts = ("今天好热", "热死了", "空调开起来")
+    for text in texts:
+        await world.say(text, accounts=["10001"])
+    await eventually(lambda: world.providers["10001"].requests)
+    for text in texts:
         await world.say(text, accounts=["10002"])
-    second = (await world.settle(3))[2:]
-    assert [(d["bot_id"], d["outcome"]) for d in second] == [("qq:10002", "would_reply")]
+    await world.settle(1)  # held back
+    await world.say("阿马在吗", accounts=["10002"])
+    await world.settle(3)
+    await asyncio.sleep(1)
+    decisions = await world.decisions("10002")
+    assert [(d["trigger"], d["outcome"]) for d in decisions] == [
+        ("chime_in", "suppressed"),
+        ("mention", "would_reply"),
+    ]
 
 
 async def test_each_bots_last_line_is_remembered_however_much_happened_since(world: World) -> None:
@@ -744,3 +793,101 @@ async def test_persona_examples_reach_the_prompt(world: World) -> None:
     await world.settle(1)
     system = world.providers["10001"].requests[-1][0].content
     assert "说话的样子" in system and "你：那就睡" in system
+
+
+async def test_hidden_group_quote_and_its_picture_are_not_read(world: World) -> None:
+    from unittest.mock import AsyncMock
+
+    mid = await world.say(
+        "不公开的旧句",
+        backfilled=True,
+        segments=(Segment("image", {"url": "https://example.org/hidden.png"}),),
+    )
+    bot = world.brain.bots["qq:10001"]
+    channel = next(iter(bot.channels.values()))
+    original = await world.store.by_external_id(channel.channel_id, mid)
+    assert original
+    copies = await world.store.set_hidden(original["id"], True)
+    assert len(copies) == len(BOTS)
+    assert not await world.store.heard(channel.channel_id)
+    await world.say("请看一下", sender="66", to=["10001"], reply_to=mid)
+    await world.settle(1)
+    prompt = world.providers["10001"].requests[-1][-1].content
+    assert "请看一下" in prompt and "不公开的旧句" not in prompt
+
+    reader = AsyncMock()
+    reader.read.return_value = []
+    world.brain.screenshots = reader
+    [reply] = await world.store.heard(channel.channel_id)
+    await world.brain._read_screenshots(bot, channel, [reply], {reply["id"]})
+    reader.read.assert_not_awaited()
+    await world.store.set_hidden(original["id"], False)
+    await world.brain._read_screenshots(bot, channel, [reply], {reply["id"]})
+    assert reader.read.await_args.args[0] == ["https://example.org/hidden.png"]
+
+
+async def test_hiding_only_mention_does_not_wake_up_for_unrelated_chat(world: World) -> None:
+    account = "10001"
+    bot = world.brain.bots[f"qq:{account}"]
+    channel = next(iter(bot.channels))
+    from unittest.mock import patch
+
+    with patch.object(world.brain, "_wake"):
+        await world.say("别的话", accounts=[account])
+        await world.say("叫她", to=[account], accounts=[account])
+    await world.store.set_hidden((await world.store.recent(channel))[-1]["id"], True)
+    await world.brain._evaluate(bot.id, channel, world.brain._states[bot.id, channel])
+    assert not world.providers[account].requests
+    [decision] = await world.decisions(account)
+    assert decision["outcome"] == "skipped" and decision["trigger"] == "mention"
+    assert decision["trigger_text"] == "别的话"  # the hidden line is not where the decision points
+
+
+async def test_nothing_wakes_her_once_she_has_stopped(world: World) -> None:
+    """On shutdown the hub still stores what finishing tasks say after the brain has stopped."""
+    await world.brain.stop()
+    await world.say("阿鲸在吗", to=["10001"], accounts=["10001"])
+    event = MemberJoined(ChannelRef("qq", "10001", "group", GROUP), "9", "新人", timestamp=time.time())
+    await world.brain.on_member_joined(event, {})
+    assert not any(state.task for state in world.brain._states.values()) and not world.brain._welcoming
+    assert len(await world.store.recent(next(iter(world.brain.bots["qq:10001"].channels)))) == 1
+
+
+async def test_mention_pushed_out_of_the_batch_is_still_answered(world: World) -> None:
+    """While she waits out the cooldown, more than a batch of chat arrives after the @."""
+    account = "10001"
+    bot = world.brain.bots[f"qq:{account}"]
+    channel = next(iter(bot.channels))
+    world.providers[account].default = "来了"
+    from unittest.mock import patch
+
+    with patch.object(world.brain, "_wake"):
+        await world.say("阿鲸在吗", to=[account], accounts=[account])
+        for i in range(world.brain.policy.batch_limit + 1):
+            await world.say(f"闲聊{i}", sender="8", name="小红", accounts=[account])
+    called = (await world.store.recent(channel))[-(world.brain.policy.batch_limit + 2)]
+    assert called["text"] == "阿鲸在吗"
+    await world.brain._evaluate(bot.id, channel, world.brain._states[bot.id, channel])
+    [decision] = await world.decisions(account)
+    assert decision["trigger"] == "mention" and decision["outcome"] == "would_reply"
+    assert decision["trigger_id"] == called["id"]
+    prompt = str(world.providers[account].requests[-1])
+    assert "阿鲸在吗" in prompt and "闲聊20" in prompt
+    assert "闲聊0" not in prompt  # the batch stays at its limit: the oldest chat gives way
+
+
+async def test_mention_trimmed_before_collection_still_answers_as_a_mention(world: World) -> None:
+    """Nothing was hidden: the @ only fell off the collection cap, so she answers as before."""
+    account = "10001"
+    bot = world.brain.bots[f"qq:{account}"]
+    channel = next(iter(bot.channels))
+    world.providers[account].default = "来了"
+    from unittest.mock import patch
+
+    with patch.object(world.brain, "_wake"):
+        await world.say("阿鲸在吗", to=[account], accounts=[account])
+        for i in range(world.brain.policy.batch_limit * 2):
+            await world.say(f"闲聊{i}", sender="8", name="小红", accounts=[account])
+    await world.brain._evaluate(bot.id, channel, world.brain._states[bot.id, channel])
+    [decision] = await world.decisions(account)
+    assert decision["trigger"] == "mention" and decision["outcome"] == "would_reply"

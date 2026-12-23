@@ -29,28 +29,23 @@ import {
 } from 'lucide-react'
 
 import { BotGlyph } from '@/components/BotGlyph'
+import { deferView } from '@/components/ViewBoundary'
 import { EditWords, MessageMenu, TopicLine, type ContextChange } from '@/components/chat/ContextMenu'
-import { ChatSettings } from '@/components/chat/ChatSettings'
-import { Files } from '@/components/chat/Files'
-import { GameRoom } from '@/components/chat/GameRoom'
 import { InviteCard } from '@/components/chat/games/Invite'
-import { Home } from '@/components/chat/Home'
 import { GroupConversation, GroupGlyph, GroupSettings, NewGroup } from '@/components/chat/GroupChat'
-import { Keepsakes } from '@/components/chat/Keepsakes'
 import { MeGlyph } from '@/components/chat/MyAvatar'
-import { NewCompanion } from '@/components/chat/NewCompanion'
 import { Picture } from '@/components/chat/Picture'
 import { ReactButton, ReactionChips, ReactionPicker } from '@/components/chat/Reactions'
-import { Reminders } from '@/components/chat/Reminders'
 import { ChatBackdrop } from '@/components/chat/Backdrop'
 import { Welcome } from '@/components/chat/Samples'
 import { Search } from '@/components/chat/Search'
-import { Looks, type LooksTab } from '@/components/chat/Looks'
+import type { LooksTab } from '@/components/chat/Looks'
 import { StickerPicker } from '@/components/chat/StickerPicker'
 import { TakeBack } from '@/components/chat/TakeBack'
 import { UnreadBadge, useUnreadCounting } from '@/components/chat/Unread'
 import { STATUS_LABEL, Tasks, useTasks } from '@/components/chat/Tasks'
 import {
+  ApiError,
   getJson,
   sendBlob,
   sendJson,
@@ -66,7 +61,9 @@ import { groupLine, type DeskGroup } from '@/lib/groups'
 import type { LifeView } from '@/lib/life'
 import { useLiveData } from '@/lib/live-data'
 import { chatView, desktop } from '@/lib/desktop'
-import { caughtUp } from '@/lib/catch-up'
+import { beforeTopic, compareMessages } from '@/lib/catch-up'
+import type { Receipt } from '@/lib/conversation-feed'
+import { useConversationFeed } from '@/lib/use-conversation-feed'
 import { useBots, useLive, useSubscribe } from '@/lib/live'
 import {
   canRecord,
@@ -90,6 +87,15 @@ import { stickerImage, stickerOf } from '@/lib/sticker-packs'
 import { DOT, HOME, botKey, groupKey, unreadOf, useUnread } from '@/lib/unread'
 import { useLongPress, YOU } from '@/lib/reactions'
 import { cn } from '@/lib/utils'
+
+const ChatSettings = deferView(() => import('@/components/chat/ChatSettings').then((m) => m.ChatSettings), (p) => p.onClose())
+const Files = deferView(() => import('@/components/chat/Files').then((m) => m.Files), (p) => p.onClose())
+const GameRoom = deferView(() => import('@/components/chat/GameRoom').then((m) => m.GameRoom), (p) => p.onClose())
+const Home = deferView(() => import('@/components/chat/Home').then((m) => m.Home), (p) => p.onClose())
+const Keepsakes = deferView(() => import('@/components/chat/Keepsakes').then((m) => m.Keepsakes), (p) => p.onClose())
+const Looks = deferView(() => import('@/components/chat/Looks').then((m) => m.Looks), (p) => p.onClose?.())
+const NewCompanion = deferView(() => import('@/components/chat/NewCompanion').then((m) => m.NewCompanion), (p) => p.onCancel())
+const Reminders = deferView(() => import('@/components/chat/Reminders').then((m) => m.Reminders), (p) => p.onClose())
 
 /** 桌面聊天: each bot's private chat with you, seen from here. What you type here she answers here; what was
  * said on her platform (QQ, Discord…) shows up too, since it is the same chat.
@@ -117,10 +123,6 @@ type DeskBot = {
 const WAIT_MS = 90_000 // a searched answer may take this long; after it the "typing" line gives up
 const NEAR_BOTTOM = 90 // px: reading this close to the end, a new message scrolls into view
 const WINDOW = 80 // rows drawn at first; scrolling to the top draws this many more (a long chat stays light)
-// Each chat's messages as last seen in this window: switching back shows them at once (then refreshes).
-const seen = new Map<number, Message[]>()
-const FIRST = 200 // messages read when a chat opens
-const OLDER = 100 // read at a time when you scroll past the oldest one here
 type Pending = { key: number; text: string; thumbs?: string[]; words?: string }
 const typedHere = (m: Message) => m.external_id.startsWith('app:')
 /** One of her answers given here (not a reminder, not a line of her own): she can say it another way. */
@@ -704,8 +706,6 @@ function Conversation({ bot, channel, activity, onKeepsakes, onReminders, onTask
   const working = (useTasks(bot.bot_id).tasks ?? []).filter((t) =>
     ['running', 'queued', 'waiting_pc'].includes(t.status),
   )
-  const [messages, setMessages] = useState<Message[] | null>(() => seen.get(channel) ?? null)
-  const [pending, setPending] = useState<Pending[]>([])
   // Messages that came in while the chat was open pop in; the history loaded with it does not.
   const [arrived, setArrived] = useState<ReadonlySet<number>>(new Set())
   const [error, setError] = useState('')
@@ -760,10 +760,15 @@ function Conversation({ bot, channel, activity, onKeepsakes, onReminders, onTask
   const [shown, setShown] = useState(WINDOW)
   const [away, setAway] = useState(0) // new messages that came while you were reading further up
   const kept = useRef<{ height: number; top: number } | null>(null) // where you were, as older rows go in
-  // Older than what was read: 'more' to fetch when you get to the top, 'done' when there is no more.
-  const [older, setOlder] = useState<'more' | 'loading' | 'done'>(() =>
-    (seen.get(channel)?.length ?? FIRST) < FIRST ? 'done' : 'more',
-  )
+  const { messages, more, history, feedError, receive, pending, setPending, nextKey, acknowledge } =
+    useConversationFeed<Pending>(channel, (last) => {
+      if (last?.from_self) {
+        setWaitingSince(null)
+        setWriting('')
+      }
+    })
+  const [loadingOlder, setLoadingOlder] = useState(false)
+  const older = loadingOlder ? 'loading' : more ? 'more' : 'done'
   const [autoRead, setAutoRead] = useAutoRead()
   const reading = useRef(autoRead)
   useEffect(() => {
@@ -790,12 +795,13 @@ function Conversation({ bot, channel, activity, onKeepsakes, onReminders, onTask
   const lastAnswer = here.findLast((m) => answers.has(m.id))?.id
   const rows = all.length > shown ? all.slice(all.length - shown) : all
   // 上下文管理: where the 新话题 starts in what is loaded ('end': with what comes next).
-  const [topic, setTopic] = useState<{ channel: number; from: number | null } | null>(null)
+  const [topic, setTopic] = useState<{ channel: number; from: number | null; at: number | null } | null>(null)
   const topicFrom = topic?.channel === channel ? topic.from : null
+  const topicTime = topic?.channel === channel ? topic.at : null
   useEffect(() => {
     let live = true
     getJson<ContextView>(`/api/channels/${channel}/context`).then(
-      (view) => live && setTopic({ channel, from: view.topic_from }),
+      (view) => live && setTopic({ channel, from: view.topic_from, at: view.topic_at }),
       () => {},
     )
     return () => {
@@ -804,26 +810,18 @@ function Conversation({ bot, channel, activity, onKeepsakes, onReminders, onTask
   }, [channel])
   const topicAt = useMemo(() => {
     if (topicFrom === null || !messages?.length) return null
-    const at = messages.find((m) => m.id >= topicFrom)
+    const at = messages.find((m) => !beforeTopic(m, topicFrom, topicTime))
     if (!at) return 'end'
     // Older than what is loaded: no line.
-    return at.id === messages[0].id && at.id !== topicFrom && older !== 'done' ? null : at.id
-  }, [topicFrom, messages, older])
+    const exact = at.id === topicFrom && (topicTime == null || topicTime === at.sent_at)
+    return at === messages[0] && !exact && older !== 'done' ? null : at.id
+  }, [topicFrom, topicTime, messages, older])
   const manage = useMemo<Manage>(
     () => ({
       edit: async (message, change) => {
         try {
           const done = await sendJson<MessageEdited>('PATCH', `/api/messages/${message.id}`, change)
-          const now = new Map(done.messages.filter((m) => m.channel_id === channel).map((m) => [m.id, m]))
-          setMessages((current) => {
-            if (!current) return current
-            const next = current.map((m) => {
-              const changed = now.get(m.id)
-              return changed ? { ...changed, reactions: m.reactions } : m
-            })
-            seen.set(channel, next)
-            return next
-          })
+          for (const message of done.messages) receive({ kind: 'edited', message })
           return ''
         } catch (e) {
           return failed(e)
@@ -834,60 +832,19 @@ function Conversation({ bot, channel, activity, onKeepsakes, onReminders, onTask
           const view = await sendJson<ContextView>('PUT', `/api/channels/${channel}/topic`, {
             message_id: message?.id ?? null,
           })
-          setTopic({ channel, from: view.topic_from })
+          setTopic({ channel, from: view.topic_from, at: view.topic_at })
           return ''
         } catch (e) {
           return failed(e)
         }
       },
     }),
-    [channel],
+    [channel, receive],
   )
-
-  useEffect(() => {
-    let cancelled = false
-    getJson<Message[]>(`/api/channels/${channel}/messages?limit=${FIRST}`).then(
-      (rows) => {
-        if (cancelled) return
-        // Kept: what was read further back while the chat was open before.
-        const back = (seen.get(channel) ?? []).filter((m) => rows.length > 0 && m.id < rows[0].id)
-        const all = [...back, ...rows]
-        seen.set(channel, all)
-        setMessages(all)
-        setError('')
-        if (!back.length && rows.length < FIRST) setOlder('done')
-      },
-      (e: Error) => !cancelled && setError(`聊天记录没读出来，过一会儿再试试（${e.message}）`),
-    )
-    return () => {
-      cancelled = true
-    }
-  }, [channel])
 
   useEffect(
     () =>
       subscribe((item) => {
-        if (item.kind === 'reconnected') {
-          // The live connection was away: read the newest again, so nothing she said meanwhile is missing.
-          getJson<Message[]>(`/api/channels/${channel}/messages?limit=${FIRST}`).then(
-            (fresh) => {
-              const last = fresh.at(-1)
-              if (last?.from_self) {
-                setWaitingSince(null)
-                setWriting('')
-              }
-              const yours = new Set(fresh.filter((m) => !m.from_self).map((m) => m.text))
-              setPending((list) => list.filter((p) => !yours.has(p.text)))
-              setMessages((current) => {
-                const next = caughtUp(current, fresh)
-                if (next) seen.set(channel, next)
-                return next
-              })
-            },
-            () => {}, // still away: the next reconnection tries again
-          )
-          return
-        }
         if (item.kind === 'decision') {
           if (item.decision.channel_id !== channel) return
           setWaitingSince(null)
@@ -908,28 +865,6 @@ function Conversation({ bot, channel, activity, onKeepsakes, onReminders, onTask
           if (item.text) setWaitingSince((since) => since && Date.now())
           return
         }
-        if (item.kind === 'reaction') {
-          if (item.channelId !== channel) return
-          setMessages((current) => {
-            if (!current) return current
-            const next = current.map((m) => (m.id === item.messageId ? { ...m, reactions: item.reactions } : m))
-            seen.set(channel, next)
-            return next
-          })
-          return
-        }
-        if (item.kind === 'edited') {
-          // 上下文管理 changed it on the console: shown as it is now, nothing else happens.
-          const changed = item.message
-          if (changed.channel_id !== channel) return
-          setMessages((current) => {
-            if (!current) return current
-            const next = current.map((m) => (m.id === changed.id ? { ...changed, reactions: m.reactions } : m))
-            seen.set(channel, next)
-            return next
-          })
-          return
-        }
         if (item.kind !== 'message' && item.kind !== 'recall') return
         const message = item.message
         if (message.channel_id !== channel) return
@@ -937,16 +872,6 @@ function Conversation({ bot, channel, activity, onKeepsakes, onReminders, onTask
         if (item.kind === 'recall') {
           if (!message.from_self) setWaitingSince(null)
         } else if (message.from_self) setWaitingSince(null)
-        // Yours came back: it takes the place of the 「发送中」 one.
-        else setPending((list) => list.filter((p) => p.text !== message.text))
-        setMessages((current) => {
-          if (!current) return current
-          const next = current.some((m) => m.id === message.id)
-            ? current.map((m) => (m.id === message.id ? { ...message, reactions: m.reactions } : m))
-            : [...current, message]
-          seen.set(channel, next)
-          return next
-        })
         if (item.kind === 'message') {
           if (!(wrote.current && message.from_self)) setArrived((ids) => new Set(ids).add(message.id))
           if (!atEnd.current && message.from_self) setAway((n) => n + 1)
@@ -1020,50 +945,51 @@ function Conversation({ bot, channel, activity, onKeepsakes, onReminders, onTask
       kept.current = { height: el.scrollHeight, top: el.scrollTop }
       setShown((n) => n + WINDOW)
     } else if (el.scrollTop < 40 && older === 'more' && messages?.length) {
-      void loadOlder(messages[0].id)
+      void loadOlder()
     }
   }
+  const stalePage = (error: unknown) => {
+    if (!(error instanceof ApiError && error.status === 409)) return false
+    setNote('聊天记录已变化，请重新打开这个聊天')
+    setWhy(error.message)
+    return true
+  }
   // Further back than what was read: from nest, a page at a time, staying on what you were reading.
-  const loadOlder = async (before: number) => {
-    setOlder('loading')
+  const loadOlder = async () => {
+    setLoadingOlder(true)
     try {
-      const got = await getJson<Message[]>(`/api/channels/${channel}/messages?limit=${OLDER}&before=${before}`)
+      const list = await history()
+      if (!list) return
+      const grown = list.length - (messages?.length ?? 0)
+      if (grown <= 0) return // nothing further back, or the chat was read again and is shorter now
       const el = scroller.current
       if (el) kept.current = { height: el.scrollHeight, top: el.scrollTop }
-      setMessages((current) => {
-        const known = new Set((current ?? []).map((m) => m.id))
-        const next = [...got.filter((m) => !known.has(m.id)), ...(current ?? [])]
-        seen.set(channel, next)
-        return next
-      })
-      setShown((n) => n + got.length * 2) // a row per message, and at most one time line before each
-      setOlder(got.length < OLDER ? 'done' : 'more')
-    } catch {
-      setOlder('more')
+      setShown((n) => n + grown * 2)
+    } catch (e) {
+      stalePage(e)
+    } finally {
+      setLoadingOlder(false)
     }
   }
   // 搜索: to where it was said, reading further back as needed.
-  const goTo = async (id: number) => {
+  const goTo = async (target: Pick<Message, 'id' | 'sent_at'>) => {
+    const { id } = target
     setSearching(false)
-    let list = messages ?? []
+    let list
     try {
-      while (list.length > 0 && list[0].id > id) {
-        const got = await getJson<Message[]>(`/api/channels/${channel}/messages?limit=${FIRST}&before=${list[0].id}`)
-        if (got.length === 0) break
-        list = [...got, ...list]
-      }
+      list = await history(target)
     } catch (e) {
+      if (stalePage(e)) return
       setNote('没翻到那里，过一会儿再试试')
       setWhy((e as Error).message)
       return
     }
+    if (!list) return
+    if (!list.some((m) => compareMessages(m, target) === 0)) {
+      setNote('没找到这条消息，请刷新聊天记录后重试')
+      return
+    }
     atEnd.current = false
-    setMessages((current) => {
-      const known = new Set(list.map((m) => m.id))
-      const next = [...list, ...(current ?? []).filter((m) => !known.has(m.id))]
-      seen.set(channel, next)
-      return next
-    })
     setShown((n) => Math.max(n, list.length * 2))
     setFound(id)
   }
@@ -1121,13 +1047,14 @@ function Conversation({ bot, channel, activity, onKeepsakes, onReminders, onTask
     setNote('')
     setWhy('')
     // Words show at once and the box empties; nest's copy replaces them when it comes back.
-    const mine = 'text' in body ? { key: Date.now(), text: body.text } : null
+    const mine = 'text' in body ? { key: nextKey(), text: body.text } : null
     if (mine) {
       setPending((list) => [...list, mine])
       setDraft('')
     }
     try {
-      await sendJson('POST', `/api/desk/${encodeURIComponent(bot.bot_id)}/messages`, body)
+      const receipt = await sendJson<Receipt>('POST', `/api/desk/${encodeURIComponent(bot.bot_id)}/messages`, body)
+      if (mine) acknowledge(mine.key, receipt)
       setWaitingSince(Date.now())
     } catch (e) {
       if (mine) {
@@ -1148,7 +1075,7 @@ function Conversation({ bot, channel, activity, onKeepsakes, onReminders, onTask
   }
   // The pictures and the words are one message: she answers once. Nothing is lost when it does not go out.
   const sendWithPictures = async (text: string, pictures: Staged[]) => {
-    const mine = { key: Date.now(), text: lineOf(pictures.length, text), words: text, thumbs: pictures.map((s) => s.thumb) }
+    const mine = { key: nextKey(), text: lineOf(pictures.length, text), words: text, thumbs: pictures.map((s) => s.thumb) }
     setSending(true)
     setNote('')
     setWhy('')
@@ -1158,7 +1085,8 @@ function Conversation({ bot, channel, activity, onKeepsakes, onReminders, onTask
     try {
       const names: string[] = []
       for (const s of pictures) names.push(await upload(`/api/desk/${encodeURIComponent(bot.bot_id)}/pictures?keep=true`, s.file))
-      await sendJson('POST', `/api/desk/${encodeURIComponent(bot.bot_id)}/messages`, { text, pictures: names })
+      const receipt = await sendJson<Receipt>('POST', `/api/desk/${encodeURIComponent(bot.bot_id)}/messages`, { text, pictures: names })
+      acknowledge(mine.key, receipt)
       setWaitingSince(Date.now())
     } catch (e) {
       pictures.forEach((s) => forget(s.file))
@@ -1347,7 +1275,7 @@ function Conversation({ bot, channel, activity, onKeepsakes, onReminders, onTask
         <Search
           botId={bot.bot_id}
           name={bot.name}
-          onPick={(id) => void goTo(id)}
+          onPick={(message) => void goTo(message)}
           onClose={() => setSearching(false)}
         />
       )}
@@ -1360,6 +1288,7 @@ function Conversation({ bot, channel, activity, onKeepsakes, onReminders, onTask
         className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain pt-2 pb-4 [scrollbar-gutter:stable]"
       >
         {error && <p className="px-4 py-2 text-sm text-destructive">{error}</p>}
+        {feedError && <p role="alert" className="px-4 py-2 text-sm text-destructive">{feedError}</p>}
         {older === 'loading' && (
           <p className="flex justify-center py-2 text-[11px] text-muted-foreground">
             <LoaderCircle className="mr-1 size-3.5 animate-spin" />
@@ -1860,7 +1789,7 @@ export function Chat({ standalone = false }: { standalone?: boolean }) {
   } else if (pane === 'group' && group) {
     main = (
       <GroupConversation
-        key={group.id}
+        key={`${group.id}:${group.view}`}
         group={group}
         onSettings={() => setPane('group-settings')}
         onStickers={() => setPane('stickers')}

@@ -112,7 +112,10 @@ def build_provider(config: ProviderConfig, secrets: SecretReader) -> Provider:
         )
     if config.kind == "codex":
         return Codex(
-            base_url=config.base_url, auth_file=options.get("auth_file", "~/.codex/auth.json"), **common
+            base_url=config.base_url,
+            auth_file=options.get("auth_file", "~/.codex/auth.json"),
+            effort=options.get("effort"),
+            **common,
         )
     added = plugin_code.MODEL_KINDS.get(config.kind)
     if added is not None:
@@ -191,6 +194,13 @@ class ProviderRuntime:
         if added is not None:
             return added.tools
         return self.config.kind == "openai_chat" and self.config.options.get("tools") is True
+
+    @property
+    def can_see(self) -> bool:
+        """Whether this model surely takes pictures: Claude, Gemini and the ChatGPT subscription (Codex) do.
+        Behind an OpenAI-compatible gateway it may be any model, so those are not counted on; a plugin's
+        provider says so with `sees = True`."""
+        return bool(getattr(self.provider, "sees", False))
 
     @property
     def can_draw(self) -> bool:

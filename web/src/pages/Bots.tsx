@@ -38,7 +38,8 @@ function show(botId: string) {
 function Row({ bot, current, onPick }: { bot: Bot; current: boolean; onPick: () => void }) {
   const { accounts } = useLive()
   const deskOnly = bot.platform === 'desk'
-  const up = accounts.find((a) => a.id === bot.id)?.status.state === 'connected'
+  const state = accounts.find((a) => a.id === bot.id)?.status.state
+  const up = state === 'connected'
   const online = bot.mode !== 'paused' && (deskOnly || up)
   return (
     <button
@@ -55,7 +56,7 @@ function Row({ bot, current, onPick }: { bot: Bot; current: boolean; onPick: () 
       <span className="min-w-0 flex-1">
         <span className="block truncate text-sm font-medium">{bot.name}</span>
         <span className="block truncate text-xs text-muted-foreground">
-          {deskOnly ? '桌面' : `桌面 · ${platformName(bot.platform ?? 'qq')}${up ? '' : '（没连上）'}`}
+          {deskOnly ? '桌面' : `桌面 · ${platformName(bot.platform ?? 'qq')}${up ? '' : state === 'deaf' ? '（收不到消息）' : '（没连上）'}`}
           {bot.mode === 'paused' && ' · 暂停中'}
         </span>
       </span>

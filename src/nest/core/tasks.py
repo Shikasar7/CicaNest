@@ -392,18 +392,9 @@ class TaskKeeper:
         await self.store.update(task["id"], status=status, ended_at=self._clock(), **changes)
         self._publish(task["bot_id"], task["id"], status)
 
-    def _runtime(self, bot: BotConfig) -> Any:
-        """Her 做事模型 when she has one that loaded and can call tools, else her own model."""
-        live = self.brain.bots.get(bot.id) or bot
-        if live.task_provider_id:
-            worker = self.brain.providers.get(live.task_provider_id)
-            if worker is not None and worker.can_use_tools:
-                return worker
-        return self.brain._model(bot)
-
     @for_purpose("task")
     async def _work(self, task: dict[str, Any], bot: BotConfig, channel: BotChannel) -> None:
-        runtime = self._runtime(bot)
+        runtime = self.brain.models.for_task(bot)
         if runtime is None or not runtime.can_use_tools or self.brain.tools is None:
             await self._end(
                 task, "failed", error="她现在用的模型不会用工具，可以在 Bot 页给她设一个会用工具的做事模型"
@@ -431,7 +422,7 @@ class TaskKeeper:
             why = resumed[-1]["result"] if resumed else "中途停了"
             brief += RESUMED.format(why=why, steps=_steps_text(before))
             await self.store.unseen_notes(task["id"])  # already in the brief
-        persona = self.brain._persona(bot, channel) or f"你是{bot.name}。"
+        persona = self.brain.persona(bot, channel) or f"你是{bot.name}。"
         messages = [ChatMessage("system", f"{persona}\n\n{SYSTEM}"), ChatMessage("user", brief)]
         folded_at = max((s["id"] for s in before if s["kind"] == "fold"), default=0)
 

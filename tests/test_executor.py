@@ -303,3 +303,13 @@ async def test_a_task_waiting_for_the_pc_can_be_stopped(world: World) -> None:  
     assert (await world.http.post(f"/api/tasks/{task_id}/stop")).status_code == 200
     stopped = await eventually(lambda: _status(world, task_id, "stopped"))
     assert stopped["status"] == "stopped"  # not turned back to running when the wait was cut short
+
+
+async def test_when_nest_stops_the_pcs_ask_is_answered_at_once() -> None:
+    hub = ExecutorHub()
+    held = asyncio.create_task(hub.poll("PC-1", wait=30))
+    await asyncio.sleep(0.05)
+    assert not held.done()
+    hub.close()
+    assert await asyncio.wait_for(held, 1) == []
+    assert await asyncio.wait_for(hub.poll("PC-1", wait=30), 1) == []  # and every later one

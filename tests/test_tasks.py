@@ -138,10 +138,11 @@ async def test_a_report_she_did_not_write_is_written_from_the_steps(
 
 async def test_what_the_user_adds_reaches_her_with_the_next_results(world: World) -> None:  # noqa: F811
     chat = await claude_chat(world)
-    gate = asyncio.Event()
+    entered, gate = asyncio.Event(), asyncio.Event()
     seen: list[str] = []
 
     async def slow_run(name: str, given: dict[str, Any]) -> str:
+        entered.set()  # The tool step has been logged; a model request alone doesn't guarantee it.
         await gate.wait()
         return "没有提醒"
 
@@ -156,10 +157,12 @@ async def test_what_the_user_adds_reaches_her_with_the_next_results(world: World
     model(world).queue(Asks("list_reminders"), lambda messages: seen.append("x") or "好的，也查了 B。")
     task_id = await _begin(world, chat)
     await eventually(lambda: _status(world, task_id, "running"))
-    await eventually(lambda: model(world).requests)
-    response = await world.http.post(f"/api/tasks/{task_id}/notes", json={"text": "顺便把 B 也查了"})
-    assert response.status_code == 200
-    gate.set()
+    await asyncio.wait_for(entered.wait(), timeout=5)
+    try:
+        response = await world.http.post(f"/api/tasks/{task_id}/notes", json={"text": "顺便把 B 也查了"})
+        assert response.status_code == 200
+    finally:
+        gate.set()
     await eventually(lambda: _status(world, task_id, "done"))
     handed_back = model(world).rounds[-1][0][1]
     assert handed_back.startswith("没有提醒") and "对方刚追加了：顺便把 B 也查了" in handed_back

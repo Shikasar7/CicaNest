@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from nest.llm.base import ProviderError
 from tests.helpers import eventually
 from tests.test_bot_settings_api import WHALE, World, world  # noqa: F401
 from tests.test_desk import private_chat, rows
@@ -334,6 +335,22 @@ async def test_draw_she_looks_at_the_drawing_and_guesses(world: World) -> None: 
     picture = await world.http.get(f"/api/games/{game['id']}/sketches/1")
     assert picture.status_code == 200 and picture.content == PNG
     assert "答案是「西瓜」" in await world.state.games.hint(WHALE)
+
+
+async def test_draw_her_own_model_looks_when_the_vision_model_fails(world: World) -> None:  # noqa: F811
+    await _ready(world)
+
+    class UsedUp:
+        async def complete(self, *_: Any, **__: Any) -> Any:
+            raise ProviderError("HTTP 429：The usage limit has been reached", retryable=False)
+
+    world.state.games.vision = UsedUp
+    model(world).sees = True
+    game = await _start(world, kind="draw", word="西瓜")
+    model(world).queue("圆圆的，绿色条纹。", '{"guess": "西瓜", "line": "西瓜！"}')
+    await world.http.put(f"/api/games/{game['id']}/sketches", params={"bot_id": WHALE}, content=PNG)
+    done = await eventually(lambda: _drawn(world, 1))
+    assert done["status"] == "won" and model(world).requests[-2][0].images
 
 
 async def test_draw_three_wrong_guesses_and_the_word_stays_hers_to_find(world: World) -> None:  # noqa: F811

@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 from nest.core.desk_files import file_line
 from nest.core.desk_media import picture_url
 from nest.core.events import ActionResult, ChannelRef, MessageEvent, ReactionEvent, RecallEvent, Segment
+from nest.core.identity import is_desk_group
 from nest.storage.bots import UNSET, BotChannel, BotConfig, BotRepo
 from nest.storage.db import Database
 from nest.storage.messages import MessageStore
@@ -320,7 +321,7 @@ class Desk:
                 ReactionEvent(
                     channel=ref,
                     message_id=message_id,
-                    sender_id=bot.self_id,
+                    sender_id=bot.id if is_desk_group(ref) else bot.self_id,
                     sender_name=bot.name,
                     emoji=emoji,
                     timestamp=now,
@@ -349,7 +350,7 @@ class Desk:
             MessageEvent(
                 channel=channel.channel,
                 message_id=message_id,
-                sender_id=bot.self_id,
+                sender_id=bot.id if is_desk_group(channel.channel) else bot.self_id,
                 sender_name=bot.name,
                 segments=shown,
                 text=text,
@@ -371,7 +372,7 @@ class Desk:
                     MessageEvent(
                         channel=ref,
                         message_id=message_id,
-                        sender_id=bot.self_id,
+                        sender_id=bot.id,
                         sender_name=bot.name,
                         segments=shown,
                         text=heard,

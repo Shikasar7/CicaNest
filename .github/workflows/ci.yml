@@ -15,9 +15,7 @@ jobs:
       - run: uv sync --frozen
       - run: uv run ruff check .
       - run: uv run ruff format --check .
-      # A few tests wait on timing, and the hosted Windows runners are slow and busy: what fails gets one more
-      # try (--lf runs only those). A real failure fails twice.
-      - run: uv run pytest -q || uv run pytest -q --lf
+      - run: uv run pytest -q --tb=short --durations=10
 
   console:
     runs-on: ubuntu-latest
@@ -33,7 +31,23 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - run: npm ci
       - run: npm run lint
+      - run: npm test
       - run: npm run build
+
+  desktop:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      # The shell checks and unit tests run in plain Node, without downloading Electron.
+      - run: npm run check
+      - run: npm test
 
   image:
     runs-on: ubuntu-latest

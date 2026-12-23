@@ -92,7 +92,8 @@ export function StickerSettingsPanel({
           看图模型
         </Label>
         <p className="text-xs text-muted-foreground">
-          给每张表情写一句描述，回答问题时也用它读截图上的字。要选能看图的模型，选好后点「测试看图」确认。
+          给每张表情写一句描述，伙伴看你发的图、回答问题时读截图上的字也用它。要选能看图的模型，选好后点「测试看图」确认。
+          伙伴看图时它出错了（比如额度用完），就换她自己的模型看，前提是她用的是 Claude、Gemini 或 Codex。
         </p>
         <div className="flex flex-wrap items-center gap-2">
           <NativeSelect id={`${id}-vision`} value={vision} disabled={busy} onChange={(e) => choose(e.target.value)}>

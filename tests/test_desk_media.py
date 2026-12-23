@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import httpx
@@ -121,14 +122,15 @@ async def _answer_to(w: World, chat: int) -> bool:
 
 async def test_she_looks_at_all_the_pictures_of_a_desk_message(tmp_path: Path) -> None:
     media = DeskMedia(tmp_path)
-    reader = ScreenshotReader(lambda: cast(Any, object()), notes_per_hour=lambda: 100)
+    eye = cast(Any, SimpleNamespace(config=SimpleNamespace(id="eye")))
+    reader = ScreenshotReader(lambda: eye, notes_per_hour=lambda: 100)
     reader.desk_media = media
     looked: list[str] = []
 
-    async def look(key: str, url: str, account: str) -> str:
+    async def look(key: str, url: str, account: str, runtime: Any) -> bool:
         looked.append(key)
         reader._notes[key] = f"第{len(looked)}张"
-        return reader._notes[key]
+        return True
 
     reader._write_note = look  # type: ignore[method-assign]
     ours = [{"type": "image", "data": {"url": picture_url(n), "file": n}} for n in "abcdefghi"]

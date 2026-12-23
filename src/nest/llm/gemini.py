@@ -166,6 +166,7 @@ def _usage(data: dict[str, Any]) -> tuple[int | None, int | None]:
 
 class Gemini:
     streams = True
+    sees = True  # takes pictures (nest.llm.runtime can_see)
 
     def __init__(
         self,

@@ -148,7 +148,6 @@ export function LiveProvider({ children }: { children: ReactNode }) {
     [fetchedAvatars],
   )
   const listeners = useRef(new Set<Listener>())
-  const hellos = useRef(0) // hellos heard so far: every one after the first is a reconnection
   const active = usePageActive()
 
   useEffect(() => {
@@ -186,8 +185,8 @@ export function LiveProvider({ children }: { children: ReactNode }) {
         setAvatarsVersion((v) => v + 1)
         setStickersVersion((v) => v + 1)
         setSlangVersion((v) => v + 1)
-        // Connected again: what came while it was away was not heard, so an open chat reads it again.
-        if (hellos.current++ > 0) emit({ kind: 'reconnected' })
+        // Even the first GET can predate the first subscription. Close that gap too.
+        emit({ kind: 'reconnected' })
       })
       on('status', (event) => {
         const update = json(event) as AccountStatus & { account_id: string }

@@ -27,6 +27,7 @@ from typing import Any
 
 from nest.adapters.registry import place_of
 from nest.core.broadcast import Broadcaster
+from nest.core.identity import sender_ids
 from nest.core.prompt import DESK_ID, first_part
 from nest.llm.base import ChatMessage, ProviderError
 from nest.llm.purpose import for_purpose
@@ -287,6 +288,10 @@ class MemoryKeeper:
     def _since(self, upto: float, now: float) -> float:
         return max(upto, now - self.config.window_days * DAY)
 
+    def _senders(self, place: str) -> set[str]:
+        where = self._platform(place, self.bots_in(place)) if is_private(place) else place
+        return sender_ids(self._brain.our_accounts, where)
+
     async def due(self, now: float | None = None) -> list[str]:
         now = time.time() if now is None else now
         progress = await self.store.progress()
@@ -300,9 +305,7 @@ class MemoryKeeper:
                 continue
             since = self._since(float(done.get("upto") or 0), now)
             needed = self.config.min_new_private if is_private(place) else self.config.min_new
-            count = await self.messages.count_from_members(
-                channel, since=since, exclude=self._brain.our_accounts
-            )
+            count = await self.messages.count_from_members(channel, since=since, exclude=self._senders(place))
             if count >= needed:
                 due.append(place)
         return due
@@ -314,7 +317,7 @@ class MemoryKeeper:
         it does not remember here or knows nothing of them. The newest speakers first."""
         if not channel.remember:
             return ""
-        ours = self._brain.our_accounts
+        ours = sender_ids(self._brain.our_accounts, channel.channel)
         people: dict[str, str] = {}
         for row in reversed(rows):
             if row.get("from_self") or row["sender_id"] in ours or row["sender_id"] in people:
@@ -347,12 +350,9 @@ class MemoryKeeper:
         if content is None:
             return f"没记：空的、超过 {CONTENT_MAX} 个字，或者是不该记的隐私（证件、电话、密码这些）"
         rows = await self.messages.recent(channel.channel_id, limit=50)
+        ours = sender_ids(self._brain.our_accounts, channel.channel)
         person = next(
-            (
-                r
-                for r in reversed(rows)
-                if not r["from_self"] and r["sender_id"] not in self._brain.our_accounts
-            ),
+            (r for r in reversed(rows) if not r["from_self"] and r["sender_id"] not in ours),
             None,
         )
         if person is None:
@@ -400,12 +400,10 @@ class MemoryKeeper:
         channel = await self._viewer(place)
         if channel is None:
             return await self._record(place, started, None, detail="还没有这里的消息")
-        rows = await self.messages.since(
+        rows = await self.messages.for_learning(
             channel, self._since(float(progress.get("upto") or 0), started), limit=self.config.max_messages
         )
-        # Taken back, or left out of what the companions read by hand (上下文管理): not to learn from.
-        rows = [row for row in rows if not (row.get("recalled_at") or row.get("hidden_at"))]
-        ours = self._brain.our_accounts
+        ours = self._senders(place)
         from_people = sum(1 for row in rows if not (row["from_self"] or row["sender_id"] in ours))
         rows = first_part(rows, line_max, READ_MAX)
         labels: dict[str, str] = {}  # person id -> "P1"
@@ -427,7 +425,7 @@ class MemoryKeeper:
             return await self._record(place, started, None, error="还没有选整理记忆用的模型，或者它没有加载")
 
         bots = self.bots_in(place)
-        by_account = {bot.self_id: bot.name for bot in bots}
+        by_account = {(bot.id if place.startswith("desk:group:") else bot.self_id): bot.name for bot in bots}
         viewer_bot = next((bot.name for bot in bots if channel in bot.channels), "bot")
         known = await self.store.of_people(place, list(labels))
         bot_names = {bot.id: bot.name for bot in self._brain.bots.values()}
@@ -446,7 +444,7 @@ class MemoryKeeper:
             if row["from_self"]:
                 return f"{viewer_bot}（bot）"
             if row["sender_id"] in ours:
-                return f"{by_account.get(row['sender_id'], 'bot')}（bot）"
+                return f"{by_account.get(row['sender_id'], row['sender_name'] or 'bot')}（bot）"
             return f"{labels[row['sender_id']]} {row['sender_name']}"
 
         chat = "\n".join(

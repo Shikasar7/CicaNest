@@ -21,13 +21,14 @@ from typing import Any
 from nest.core.broadcast import Broadcaster
 from nest.core.desk import chat_of, chosen_chats
 from nest.core.events import ChannelRef
+from nest.core.identity import is_desk_group
 from nest.llm.base import Tool
 from nest.storage.bots import BotConfig, BotRepo
 from nest.storage.db import Database
 from nest.storage.messages import MessageStore
-from nest.storage.slang import GroupFeatureStore
+from nest.storage.slang import DESK_GROUP, GroupFeatureStore
 
-PREFIX = "desk-g"  # a desk group's id in its members' channels
+PREFIX = DESK_GROUP  # a desk group's id in its members' channels
 NAME_MAX = 20
 MEMBERS_MAX = 6
 CREATOR_USER = "user"
@@ -37,10 +38,6 @@ LIVELINESS = {"active": "话多", "occasional": "普通", "mentions": "安静"}
 
 class GroupError(Exception):
     """Why that cannot be done, in one Chinese sentence."""
-
-
-def is_desk_group(ref: ChannelRef) -> bool:
-    return ref.kind == "group" and ref.id.startswith(PREFIX)
 
 
 def group_id_of(ref: ChannelRef) -> int | None:

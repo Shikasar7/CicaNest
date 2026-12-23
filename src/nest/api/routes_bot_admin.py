@@ -333,6 +333,7 @@ async def take_in(request: Request, bot_id: str, body: MoveIn) -> dict[str, Any]
             if isinstance(exc, move_in.MoveError):
                 raise HTTPException(status_code=409, detail=str(exc)) from None
             raise
+        await state.store.load_switches()
         await state.hub.forget(companion.account_id)
         await state.brain.load()
         state.keepsakes.changed(companion.id)

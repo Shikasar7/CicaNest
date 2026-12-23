@@ -17,8 +17,14 @@ Every half minute the accounts' newest messages are compared; there are two sign
 Either marks the account in the hub, which shows it as "deaf" instead of connected: 掉线提醒 (nest.core.
 offline_alert) tells the user, and it stops being picked to send the alert or the 问题记录 digest. Only a
 message that arrives live takes the mark off, not a backfilled one or a reconnection: NapCat serves history
-to a client that gets nothing new. Nothing here restarts the container or logs in again, that is for the
-user to decide. When every account in a group is deaf, nobody is left to compare with.
+to a client that gets nothing new. QQ logging in again does too (its container started again, or it asks
+for a scan: nest.api.routes_system_admin.sync_connection, nest.qr_guard): what was wrong ended with that
+login, and in a quiet group no message would come to say so. Nothing here restarts the container or logs
+in again, that is for the user to decide. When every account in a group is deaf, nobody is left to compare
+with.
+
+What is said in nest itself (the desk chat, a 桌面群) shows nothing about the connection and is not looked at,
+though it is stored in the same chats (MessageStore.traffic leaves it out).
 """
 
 from __future__ import annotations
@@ -62,6 +68,7 @@ def missed(rows: list[dict[str, Any]], account: str, self_id: str, after: float)
         for row in rows
         if row["kind"] == "group"
         and row["account_id"] != account
+        and row["account_id"].partition(":")[0] == account.partition(":")[0]
         and can(row["account_id"], "comparable")
         and row["sent_at"] > after
         and row["sender_id"] != self_id

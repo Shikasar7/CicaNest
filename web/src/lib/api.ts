@@ -681,14 +681,16 @@ export type Timeline = {
   /** 上下文管理: the 新话题's first message (null: they read all of it), the oldest message still in their
    * context window, and a private chat's note of older talk. */
   topic_from: number | null
+  topic_at: number | null
   window_from: number | null
+  window_at: number | null
   note: string
 }
 
 /** PATCH /api/messages/{id}: the message as every account that has it stores it now. */
 export type MessageEdited = { ok: true; messages: Message[] }
 /** PUT /api/groups/{key}/topic and …/note: what the companions read of the place now. */
-export type ContextView = { ok: true; topic_from: number | null; window_from: number | null; note: string }
+export type ContextView = Pick<Timeline, 'topic_from' | 'topic_at' | 'window_from' | 'window_at' | 'note'> & { ok: true }
 
 /** PATCH /api/bots/{id}: send only what changed (at least one field). Answers {ok: true}. */
 export type BotPatch = {
@@ -949,7 +951,8 @@ export type ProviderOptions = {
   input_format?: 'text' | 'messages'
   /** anthropic only (default "x-api-key"): how the key is sent; some relays want a Bearer header. */
   auth_header?: 'x-api-key' | 'bearer'
-  /** anthropic and gemini (default "low"): how much the model thinks before replying. */
+  /** anthropic and gemini (default "low"), codex (default: OpenAI's own): how much the model thinks before
+   * replying. */
   effort?: 'low' | 'medium' | 'high'
   /** anthropic only (default off): search the web when answering a question; billed per search. */
   web_search?: boolean

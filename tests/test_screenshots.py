@@ -13,6 +13,7 @@ from PIL import Image
 
 from nest.core.events import Segment
 from nest.core.screenshots import ScreenshotReader, hide_secrets, pictures
+from nest.llm.base import ProviderError
 from nest.llm.runtime import ProviderRuntime
 from nest.storage.bots import ProviderConfig
 from tests.fakes.llm import FakeProvider
@@ -172,3 +173,63 @@ async def test_two_bots_seeing_one_picture_cost_one_look() -> None:
     rows = [picture_row("http://cdn/1")]
     one, two = await asyncio.gather(reader.noted([], rows), reader.noted([], rows))
     assert one[1][0]["text"] == two[1][0]["text"] == "看[图片：一只猫]" and len(fake.requests) == 1
+
+
+def own_model(*answers: str | Exception) -> tuple[ProviderRuntime, FakeProvider]:
+    fake = FakeProvider(*answers, default="她自己看的")
+    config = ProviderConfig(id="own", kind="anthropic", base_url="http://x", model="m")
+
+    async def record(**_: object) -> int:
+        return 1
+
+    return ProviderRuntime(config, fake, record, retry_delay=0), fake
+
+
+def used_up() -> ProviderError:
+    return ProviderError("HTTP 429：The usage limit has been reached", retryable=False)
+
+
+async def test_her_own_model_looks_when_the_vision_model_fails() -> None:
+    reader, fake, _ = note_reader()
+    own, hers = own_model()
+    # While the vision model works, hers is not asked.
+    await reader.noted([], [picture_row("http://cdn/0", "0.jpg")], backup=own)
+    assert len(fake.requests) == 1 and not hers.requests
+
+    fake.queue(used_up())
+    _, fresh = await reader.noted([], [picture_row("http://cdn/1", "1.jpg")], backup=own)
+    assert fresh[0]["text"] == "看[图片：她自己看的]" and hers.requests[0][0].images
+    # The line is kept like any other.
+    context, _ = await reader.noted([picture_row("http://cdn/1", "1.jpg")], [], backup=own)
+    assert context[0]["text"] == "看[图片：她自己看的]" and len(hers.requests) == 1
+
+    # Hers fails too, or there is none: the picture stays as it was.
+    fake.queue(used_up(), used_up())
+    hers.queue(used_up())
+    _, fresh = await reader.noted([], [picture_row("http://cdn/2", "2.jpg")], backup=own)
+    assert fresh[0]["text"] == "看[图片]"
+    _, fresh = await reader.noted([], [picture_row("http://cdn/2", "2.jpg")])
+    assert fresh[0]["text"] == "看[图片]"
+
+    # 截图读字 as well.
+    fake.queue(used_up())
+    hers.queue("连接超时")
+    assert await reader.read(["http://cdn/3"], backup=own) == ["连接超时"]
+
+
+async def test_a_picture_that_is_gone_is_not_tried_again() -> None:
+    reader, fake, _ = note_reader()
+    reader._transport = httpx.MockTransport(lambda _: httpx.Response(404))
+    own, hers = own_model()
+    _, fresh = await reader.noted([], [picture_row("http://cdn/1")], backup=own)
+    assert fresh[0]["text"] == "看[图片]" and not fake.requests and not hers.requests
+
+
+async def test_only_a_model_that_can_see_stands_in(world: World) -> None:  # noqa: F811
+    bot = next(b for b in world.brain.bots.values() if b.provider_id == "model-10001")
+    own = world.brain.providers.get("model-10001")
+    assert own is not None and world.brain.eyes(bot) is None  # any model may be behind a gateway
+    own.provider.sees = True  # type: ignore[attr-defined]
+    assert world.brain.eyes(bot) is own
+    own.health.open_until = float("inf")
+    assert world.brain.eyes(bot) is None

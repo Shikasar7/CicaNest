@@ -4,7 +4,8 @@ const assert = require('node:assert/strict')
 const http = require('node:http')
 const { test } = require('node:test')
 
-const { EventStream } = require('../src/events')
+const withoutElectron = require('./without-electron')
+const { EventStream } = withoutElectron(() => require('../src/events'))
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 

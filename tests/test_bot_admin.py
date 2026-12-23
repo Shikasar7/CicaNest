@@ -69,6 +69,7 @@ def box(monkeypatch: pytest.MonkeyPatch) -> FakeDocker:
         monkeypatch.setattr(docker, name, getattr(fake, name))
     monkeypatch.setattr(docker, "act", lambda name, action: None)
     monkeypatch.setattr(docker, "login_qr", lambda name: None)
+    monkeypatch.setattr(docker, "login_log", lambda name: "")
     monkeypatch.setattr(napcat, "_free_on_host", lambda port: True)
     return fake
 

@@ -8,6 +8,8 @@ by the model and again here. A picture is read once (cached by its hash for a wh
 
 图片说明: the same reader writes one line about the pictures people post in the chat, so a bot can talk about
 them instead of seeing [图片]. A picture gets its line once, shared by the bots, within an hourly budget.
+
+When the vision model fails (its quota is used up, say), the bot's own model looks instead, if it can see.
 """
 
 from __future__ import annotations
@@ -131,7 +133,7 @@ class ScreenshotReader:
         self._cache: OrderedDict[str, str] = OrderedDict()
         self._notes_per_hour = notes_per_hour
         self._notes: OrderedDict[str, str] = OrderedDict()
-        self._noting: dict[str, asyncio.Task[str]] = {}
+        self._noting: dict[tuple[str, str], asyncio.Task[bool]] = {}  # by picture and model
         self._noted: deque[float] = deque()
         self.desk_media: DeskMedia | None = None  # pictures sent in the desk chat (desk-media: urls)
 
@@ -139,19 +141,29 @@ class ScreenshotReader:
     def ready(self) -> bool:
         return self._vision() is not None
 
-    async def read(self, urls: list[str], *, place: str = "QQ 群", account: str = "") -> list[str]:
-        """The words in each picture (failures and pictures without text left out)."""
+    async def read(
+        self,
+        urls: list[str],
+        *,
+        place: str = "QQ 群",
+        account: str = "",
+        backup: ProviderRuntime | None = None,
+    ) -> list[str]:
+        """The words in each picture (failures and pictures without text left out). `backup` reads what the
+        vision model fails at."""
         runtime = self._vision()
         if runtime is None:
             return []
         out = []
         for url in urls:
-            text = await self._read_one(url, runtime, place, account)
+            text = await self._read_one(url, runtime, place, account, backup)
             if text:
                 out.append(text)
         return out
 
-    async def _read_one(self, url: str, runtime: ProviderRuntime, place: str, account: str) -> str:
+    async def _read_one(
+        self, url: str, runtime: ProviderRuntime, place: str, account: str, backup: ProviderRuntime | None
+    ) -> str:
         start = time.perf_counter()
         try:
             data = await self._download(url, account)
@@ -169,7 +181,13 @@ class ScreenshotReader:
             return ""
         messages = [ChatMessage("user", READ_PROMPT.format(place=place), images=(data_url(png),))]
         try:
-            completion, _ = await runtime.complete(messages, bot_id=None, max_tokens=800)
+            try:
+                completion, _ = await runtime.complete(messages, bot_id=None, max_tokens=800)
+            except (ProviderUnavailable, ProviderError) as exc:
+                if backup is None or backup is runtime:
+                    raise
+                log.info("看图模型没读出截图（%s），改用 %s", exc, backup.config.id)
+                completion, _ = await backup.complete(messages, bot_id=None, max_tokens=800)
         except (ProviderUnavailable, ProviderError) as exc:
             log.info("看图模型没读出截图：%s", exc)
             return ""
@@ -182,12 +200,18 @@ class ScreenshotReader:
         return text
 
     async def noted(
-        self, context: list[dict[str, Any]], fresh: list[dict[str, Any]], account: str = ""
+        self,
+        context: list[dict[str, Any]],
+        fresh: list[dict[str, Any]],
+        account: str = "",
+        backup: ProviderRuntime | None = None,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         """The rows with [图片] replaced by what the pictures show: the new ones get a line now, older ones
-        keep the line they got. A picture without a line stays [图片]."""
+        keep the line they got. A picture without a line stays [图片]. `backup` looks at the ones the vision
+        model fails at."""
         wanted = [pair for row in fresh for pair in picture_keys(row)]
-        await self._write_notes([(key, url) for key, url in wanted if key not in self._notes], account)
+        new = [(key, url) for key, url in wanted if key not in self._notes]
+        await self._write_notes(new, account, backup)
         return [self._with_notes(row) for row in context], [self._with_notes(row) for row in fresh]
 
     def _with_notes(self, row: dict[str, Any]) -> dict[str, Any]:
@@ -199,49 +223,75 @@ class ScreenshotReader:
         return row | {"text": text, "spare": len(text) - len(said)} if text != said else row
 
     @for_purpose("upkeep")
-    async def _write_notes(self, pairs: list[tuple[str, str]], account: str) -> None:
+    async def _write_notes(
+        self, pairs: list[tuple[str, str]], account: str, backup: ProviderRuntime | None
+    ) -> None:
         now = time.time()
+        vision = self._vision()
         while self._noted and self._noted[0] < now - HOUR:
             self._noted.popleft()
-        tasks: list[asyncio.Task[str]] = []
+        tasks: dict[tuple[str, str], asyncio.Task[bool]] = {}
         desk = others = 0
         for key, url in dict(pairs).items():
             ours = url.startswith(SCHEME)
             if (desk >= DESK_PICTURES) if ours else (others >= NOTE_PICTURES):
                 continue
-            task = self._noting.get(key)  # the bots of one group see the same picture at the same moment
-            if task is None:
-                # A picture sent to her in the desk chat is not held to the hourly budget.
-                if self._vision() is None or (not ours and len(self._noted) >= self._notes_per_hour()):
+            if vision is None:
+                continue
+            # A picture sent to her in the desk chat is not held to the hourly budget.
+            if (key, vision.config.id) not in self._noting and not ours:
+                if len(self._noted) >= self._notes_per_hour():
                     continue
-                if not ours:
-                    self._noted.append(now)
-                task = asyncio.create_task(self._write_note(key, url, account))
-                self._noting[key] = task
-                task.add_done_callback(lambda _, key=key: self._noting.pop(key, None))
-            tasks.append(task)
+                self._noted.append(now)
+            tasks[key, url] = self._note(key, url, account, vision)
             desk, others = desk + ours, others + (not ours)
-        if tasks:
-            # A late line still serves the next reply.
-            await asyncio.wait(tasks, timeout=DESK_TIMEOUT if desk else NOTE_TIMEOUT)
+        if not tasks:
+            return
+        # A late line still serves the next reply.
+        timeout = DESK_TIMEOUT if desk else NOTE_TIMEOUT
+        await asyncio.wait(tasks.values(), timeout=timeout)
+        if backup is None or backup is vision:
+            return
+        failed = [
+            pair
+            for pair, task in tasks.items()
+            if task.done() and not task.cancelled() and task.exception() is None and not task.result()
+        ]
+        again = [self._note(key, url, account, backup) for key, url in failed if key not in self._notes]
+        if again:
+            log.info("看图模型没看成，改用 %s 看 %d 张图", backup.config.id, len(again))
+            await asyncio.wait(again, timeout=max(NOTE_TIMEOUT, timeout - (time.time() - now)))
 
-    async def _write_note(self, key: str, url: str, account: str) -> str:
-        runtime = self._vision()
-        if runtime is None:
-            return ""
+    def _note(self, key: str, url: str, account: str, runtime: ProviderRuntime) -> asyncio.Task[bool]:
+        """`runtime` looking at the picture: the look under way, if there is one (the bots of one group see
+        the same picture at the same moment)."""
+        looking = (key, runtime.config.id)
+        task = self._noting.get(looking)
+        if task is None:
+            task = asyncio.create_task(self._write_note(key, url, account, runtime))
+            self._noting[looking] = task
+            task.add_done_callback(lambda _: self._noting.pop(looking, None))
+        return task
+
+    async def _write_note(self, key: str, url: str, account: str, runtime: ProviderRuntime) -> bool:
+        """False when the model failed, so another one may do it; a picture that is gone fails for all."""
         try:
             png = await asyncio.to_thread(_png, await self._download(url, account))
+        except (httpx.HTTPError, ValueError) as exc:
+            log.info("没写出图片说明：%s", exc)
+            return True
+        try:
             completion, _ = await runtime.complete(
                 [ChatMessage("user", NOTE_PROMPT, images=(data_url(png),))], bot_id=None, max_tokens=120
             )
-        except (httpx.HTTPError, ValueError, ProviderUnavailable, ProviderError) as exc:
+        except (ProviderUnavailable, ProviderError) as exc:
             log.info("没写出图片说明：%s", exc)
-            return ""
+            return False
         note = " ".join(hide_secrets(completion.text).split())[:NOTE_CHARS]
         self._notes[key] = note
         while len(self._notes) > NOTES:
             self._notes.popitem(last=False)
-        return note
+        return True
 
     async def _download(self, url: str, account: str) -> bytes:
         """Through the account that saw the picture (Discord's CDN needs its proxy). A test's transport comes

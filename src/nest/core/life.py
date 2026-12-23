@@ -63,9 +63,11 @@ DEFAULT_PROFILE: dict[str, Any] = {
     "lately": "",
     "habits": "",
     "friends": "",
-    "home": True,  # lives in the house
+    "home": True,  # lives in the house; one who moved out does not come to the user herself either
+    "outreach": None,  # how many times a day she may come to the user herself (None: as for everyone)
     "since": "",  # the day you first talked, YYYY-MM-DD ("": as far as nest knows)
 }
+OUTREACH_MAX = 20  # a day, one companion (nest.core.initiative's outreach_per_bot goes as high)
 MILESTONES = (7, 30, 100, 200, 300, 500)  # days since, and every thousand
 # Days everyone knows. Lunar ones for the years nest will see first.
 FESTIVALS = {
@@ -144,6 +146,8 @@ def clean_profile(value: Any) -> dict[str, Any]:
             out[key] = raw[key].strip()[:80]
     if isinstance(raw.get("home"), bool):
         out["home"] = raw["home"]
+    if isinstance(raw.get("outreach"), int) and not isinstance(raw["outreach"], bool):
+        out["outreach"] = max(0, min(OUTREACH_MAX, raw["outreach"]))
     if isinstance(raw.get("since"), str):
         try:
             out["since"] = dt.date.fromisoformat(raw["since"].strip()).isoformat()
@@ -292,7 +296,7 @@ class LifeKeeper:
         clock: Callable[[], float] = time.time,
     ) -> None:
         self.db = db
-        self.brain = brain  # nest.core.brain.Brain: its models (_complete) and personas
+        self.brain = brain  # nest.core.brain.Brain: its model router and personas
         self.broadcaster = broadcaster
         self.bots = bots
         self.clock = clock
@@ -402,13 +406,16 @@ class LifeKeeper:
             ChatMessage("user", DRAFT_ASK.format(persona=persona[:1500])),
         ]
         try:
-            completion, _, _ = await self.brain._complete(bot, messages, max_tokens=DRAFT_TOKENS)
+            completion, _, _ = await self.brain.models.complete(bot, messages, max_tokens=DRAFT_TOKENS)
             start, end = completion.text.find("{"), completion.text.rfind("}")
             drafted = json.loads(completion.text[start : end + 1]) if 0 <= start < end else {}
         except (ProviderUnavailable, ProviderError, json.JSONDecodeError, ValueError) as exc:
             log.info("%s 的生活设定没写成（%s），用默认的", bot.name, exc)
             drafted = {}
-        return await self.set_profile(bot_id, clean_profile(drafted))
+        kept = (await self.profiles()).get(bot_id, DEFAULT_PROFILE)
+        # What only the user says (where she lives, since when, how often she comes) stays as it was.
+        mine = {key: kept[key] for key in ("home", "since", "outreach") if key in kept}
+        return await self.set_profile(bot_id, {**clean_profile(drafted), **mine})
 
     # -- the days -------------------------------------------------------------------------------------
 
@@ -480,7 +487,7 @@ class LifeKeeper:
         planner = residents[0]
         plan: dict[str, list[dict[str, str]]] = {}
         try:
-            completion, _, _ = await self.brain._complete(
+            completion, _, _ = await self.brain.models.complete(
                 planner,
                 [ChatMessage("system", PLAN_SYSTEM), ChatMessage("user", ask)],
                 max_tokens=PLAN_TOKENS,

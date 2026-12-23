@@ -257,6 +257,26 @@ async def test_unreachable_bridge_keeps_retrying_with_a_reason() -> None:
     assert adapter.status().state == "stopped"
 
 
+async def test_retry_now_ends_the_wait() -> None:
+    async with FakeOneBot() as bot:
+        url = bot.http_url
+    adapter = OneBotAdapter(
+        account="10001",
+        http_url=url,
+        ws_url=url.replace("http", "ws") + "/",
+        backoff_initial=60,
+        backoff_max=60,
+    )
+    await adapter.start(Recorder().emit)
+    try:
+        await eventually(lambda: adapter.status().state == "reconnecting")
+        assert adapter.attempts == 1
+        adapter.retry_now()  # the QQ behind it has logged in
+        await eventually(lambda: adapter.attempts == 2)
+    finally:
+        await adapter.stop()
+
+
 async def test_reconnect_backfills_only_what_was_missed() -> None:
     async with FakeOneBot(self_id=10001) as bot, running(bot, backfill=[GROUP]) as (_, rec):
         await eventually(lambda: bot.connected_clients == 1)

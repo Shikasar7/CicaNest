@@ -83,6 +83,9 @@ def test_profiles_and_the_plain_day() -> None:
     )
     assert profile["wake"] == "07:30"  # not a time: the default
     assert profile["sleep"] == "23:00" and profile["rooms"] == ["书房"] and profile["lately"] == "学做蛋糕"
+    assert profile["outreach"] is None  # as for everyone
+    assert clean_profile({"outreach": 50})["outreach"] == 20
+    assert clean_profile({"outreach": True})["outreach"] is None
     day = default_day(profile)
     assert day[0]["from"] == "07:30" and day[-1]["to"] == "23:00" and day[2]["room"] == "书房"
     assert festival_of(dt.date(2026, 12, 25)) == "圣诞节" and festival_of(dt.date(2026, 9, 25)) == "中秋节"
@@ -155,6 +158,10 @@ async def test_profiles_are_drafted_and_edited(world: World) -> None:  # noqa: F
     assert edited.status_code == 200 and edited.json()["home"] is False
     people = {p["bot_id"]: p for p in (await world.http.get("/api/life")).json()["people"]}
     assert people[WHALE]["home"] is False and people[WHALE]["profile"]["hobbies"] == ["发呆"]
+    model.queue('{"wake": "08:00", "home": true, "outreach": 9}')
+    again = (await world.http.post(f"/api/life/profiles/{WHALE}/draft")).json()
+    assert again["wake"] == "08:00"
+    assert again["home"] is False and again["outreach"] is None  # the user's, kept
     assert (await world.http.post("/api/life/profiles/qq:404/draft")).status_code == 404
 
 

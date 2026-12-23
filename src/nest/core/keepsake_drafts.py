@@ -179,13 +179,9 @@ class KeepsakeDrafter:
         return 1
 
     async def _rows(self, channel_id: int, since: float) -> list[dict[str, Any]]:
-        rows = await self.brain.store.db.fetchall(
-            """SELECT sender_name, from_self, text, sent_at FROM messages
-               WHERE channel_id = ? AND sent_at > ? AND recalled_at IS NULL AND trim(text) <> ''
-               ORDER BY sent_at, id LIMIT ?""",
-            (channel_id, since, self.config.max_lines),
+        return await self.brain.store.for_learning(
+            channel_id, since, limit=self.config.max_lines, text_only=True
         )
-        return [dict(r) | {"from_self": bool(r["from_self"])} for r in rows]
 
     async def _write(self, bot: BotConfig, channel_id: int, rows: list[dict[str, Any]]) -> str:
         channel = bot.channels.get(channel_id)
@@ -198,7 +194,7 @@ class KeepsakeDrafter:
         )
         start, end = _day(rows[0]["sent_at"]), _day(rows[-1]["sent_at"])
         ask = ASK.format(user=user, start=start, end=end, lines=lines)
-        completion, _, _ = await self.brain._complete(
+        completion, _, _ = await self.brain.models.complete(
             bot, [ChatMessage("system", persona), ChatMessage("user", ask)], max_tokens=self.config.max_tokens
         )
         return clean(completion.text)

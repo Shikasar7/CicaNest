@@ -42,7 +42,7 @@ import {
 import { hanging } from './dorm-paint.ts'
 import { shell, skyTexture, WALL_H, type Shell } from './dorm-room.ts'
 import { box, turned } from './dorm-shapes.ts'
-import { seatOn, wanderOn, type Daylight, type Pose } from './home-stage.ts'
+import { ROOM_W, seatOn, wanderOn, type Daylight, type Pose, type Still } from './home-stage.ts'
 
 /** 3D 小窝: draws a room of lib/dorm.ts with the companions in it as paper figures (their
  * desktop pets' pictures, standing up and turned to the camera). Draws only while it can be seen. */
@@ -1063,52 +1063,110 @@ function frame(camera: THREE.OrthographicCamera, room: RoomPlan, turn: number, a
   camera.updateProjectionMatrix()
 }
 
+/** A room furnished and lit, without anyone in it. `lit`: its lamps are on (when it is dark and someone is up). */
+function stillScene(room: RoomPlan, light: Daylight, lit = false): THREE.Scene {
+  const l = LIGHTS[light]
+  const scene = new THREE.Scene()
+  const sun = new THREE.DirectionalLight(l.sun, l.power)
+  sun.position.set((room.w * CELL) / 2 + 5, 9, (room.d * CELL) / 2 + 2.6)
+  sun.target.position.set((room.w * CELL) / 2, 0, (room.d * CELL) / 2)
+  scene.add(sun, sun.target, new THREE.HemisphereLight(l.sky, l.ground, l.fill))
+  const built = shell(room)
+  built.dress(room.look)
+  if (built.sky) (built.sky.material as THREE.MeshBasicMaterial).map = skyTexture(light)
+  const patch = built.patch?.material as THREE.MeshBasicMaterial | undefined
+  if (patch) {
+    patch.color.set(l.patch)
+    patch.opacity = l.patchOn
+  }
+  scene.add(built.group)
+  const on = lit && l.lamp
+  for (const piece of room.pieces) {
+    const model = furniture(piece.kind)
+    const corner = cornerOf(piece)
+    model.position.set(corner.x * CELL, 0, corner.z * CELL)
+    model.rotation.y = (piece.turn * Math.PI) / 2
+    scene.add(model)
+    const high = LAMPS[piece.kind]
+    if (!on || high === undefined) continue
+    model.traverse((part) => {
+      if (part instanceof THREE.Mesh && part.name === 'shade') (part.material as THREE.MeshToonMaterial).emissiveIntensity = 0.9
+    })
+    const { w, d } = sizeOf(piece)
+    const bulb = new THREE.PointLight('#ffc877', (light === 'night' ? 2.6 : 1.5) * (piece.kind === 'lamp' ? 1 : 0.5), 6.5, 1)
+    bulb.position.set((piece.x + w / 2 + (piece.x < 1 ? 1 : 0)) * CELL, high, (piece.z + d / 2 + (piece.z < 1 ? 1 : 0)) * CELL)
+    scene.add(bulb)
+  }
+  for (const hung of room.look.hung) {
+    const model = hanging(hung.kind)
+    pin(model, hung)
+    scene.add(model)
+  }
+  return scene
+}
+
+function dropScene(scene: THREE.Scene): void {
+  scene.traverse((part) => {
+    if (!(part instanceof THREE.Mesh || part instanceof THREE.LineSegments)) return
+    part.geometry.dispose()
+    for (const material of [part.material].flat() as THREE.MeshBasicMaterial[]) {
+      material.map?.dispose()
+      material.dispose()
+    }
+  })
+}
+
 /** Small pictures of whole rooms furnished, by day and as they are first seen, for choosing a preset. */
 export function roomPictures(rooms: RoomPlan[], width = 240, height = 160): string[] {
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true })
   renderer.setSize(width, height, false)
   renderer.setPixelRatio(Math.min(2, window.devicePixelRatio))
-  const l = LIGHTS.day
   const out = rooms.map((room) => {
-    const scene = new THREE.Scene()
-    const sun = new THREE.DirectionalLight(l.sun, l.power)
-    sun.position.set((room.w * CELL) / 2 + 5, 9, (room.d * CELL) / 2 + 2.6)
-    sun.target.position.set((room.w * CELL) / 2, 0, (room.d * CELL) / 2)
-    scene.add(sun, sun.target, new THREE.HemisphereLight(l.sky, l.ground, l.fill))
-    const built = shell(room)
-    built.dress(room.look)
-    if (built.sky) (built.sky.material as THREE.MeshBasicMaterial).map = skyTexture('day')
-    scene.add(built.group)
-    for (const piece of room.pieces) {
-      const model = furniture(piece.kind)
-      const corner = cornerOf(piece)
-      model.position.set(corner.x * CELL, 0, corner.z * CELL)
-      model.rotation.y = (piece.turn * Math.PI) / 2
-      scene.add(model)
-    }
-    for (const hung of room.look.hung) {
-      const model = hanging(hung.kind)
-      pin(model, hung)
-      scene.add(model)
-    }
+    const scene = stillScene(room, 'day')
     const camera = new THREE.OrthographicCamera()
     frame(camera, room, TURN.home, width / height)
     renderer.render(scene, camera)
     const picture = renderer.domElement.toDataURL('image/png')
-    scene.traverse((part) => {
-      if (!(part instanceof THREE.Mesh || part instanceof THREE.LineSegments)) return
-      part.geometry.dispose()
-      for (const material of [part.material].flat() as THREE.MeshBasicMaterial[]) {
-        material.map?.dispose()
-        material.dispose()
-      }
-    })
+    dropScene(scene)
     return picture
   })
   renderer.dispose()
   renderer.forceContextLoss()
   return out
 }
+
+
+/** Pictures of rooms (Still) as they are furnished, in this light, each as `lit` says, `aspect` wide to high. Throws when
+ * this computer cannot draw 3D. */
+export function roomStills(rooms: { plan: RoomPlan; lit: boolean }[], light: Daylight, aspect = 4 / 3, scale = 2): Still[] {
+  const height = Math.round(ROOM_W / aspect)
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true })
+  renderer.setSize(ROOM_W, height, false)
+  renderer.setPixelRatio(Math.max(1, Math.min(3, scale)))
+  try {
+    return rooms.map(({ plan, lit }) => {
+      const scene = stillScene(plan, light, lit)
+      const camera = new THREE.OrthographicCamera()
+      frame(camera, plan, TURN.home, aspect, 1.06)
+      renderer.render(scene, camera)
+      const picture = renderer.domElement.toDataURL('image/png')
+      dropScene(scene)
+      const onPicture = (at: Cell, y: number): { x: number; y: number } => {
+        const p = new THREE.Vector3(at.x * CELL, y, at.z * CELL).project(camera)
+        return { x: ((p.x + 1) / 2) * ROOM_W, y: ((1 - p.y) / 2) * height }
+      }
+      const centre = c2(plan.w / 2, plan.d / 2)
+      const figure = onPicture(centre, 0).y - onPicture(centre, TALL).y
+      const spots = placesOf(plan).map((place) => ({ ...onPicture(place.at, place.y), pose: place.pose, for: place.for }))
+      return { picture, height, spots, door: { ...onPicture(middle(plan.door), 0), pose: 'stand' as const }, figure }
+    })
+  } finally {
+    renderer.dispose()
+    renderer.forceContextLoss()
+  }
+}
+
+const c2 = (x: number, z: number): Cell => ({ x, z })
 
 /** Small pictures of the furniture and of what hangs, for the cupboard they are taken from. */
 export function thumbnails(size = 96): { pieces: Record<Kind, string>; hung: Record<HangKind, string> } {

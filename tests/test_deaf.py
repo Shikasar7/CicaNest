@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 from nest.adapters.base import AdapterStatus
-from nest.core.deaf import MISSED, QUIET, SETTLE, WINDOW, DeafWatch
+from nest.core.deaf import MISSED, QUIET, SETTLE, WINDOW, DeafWatch, missed
 from nest.core.events import ChannelInfo, ChannelRef, MessageEvent, Segment
 from nest.core.hub import Hub
 from nest.core.offline_alert import OfflineAlert
@@ -76,13 +76,14 @@ class World:
         group: str = "42",
         kind: str = "group",
         backfilled: bool = False,
+        here: bool = False,
     ) -> None:
-        """One message as each of `accounts` stored it."""
+        """One message as each of `accounts` stored it; `here`: said in nest, not on the platform."""
         self.count[0] += 1
         for account in accounts:
             event = MessageEvent(
                 channel=ChannelRef("qq", account.removeprefix("qq:"), kind, group),  # type: ignore[arg-type]
-                message_id=str(self.count[0]),
+                message_id=f"{'app:' if here else ''}{self.count[0]}",
                 sender_id=sender,
                 sender_name="群友",
                 segments=(Segment("text", {"text": "hi"}),),
@@ -199,6 +200,20 @@ async def test_a_group_it_left_is_not_it(world: World) -> None:
     assert await world.watch.check() == [DRAGON]
 
 
+async def test_a_desk_group_is_not_platform_traffic(world: World) -> None:
+    """In a 桌面群 a companion goes by her full account id, so her own lines look like someone else's."""
+    world.adapter(DRAGON).groups = None  # falls back to the channels nest knows, the 桌面群 among them
+    await world.store.channel_id(ChannelRef("qq", "20002", "group", "desk-g1"))
+    for _ in range(MISSED):
+        world.now[0] += 5
+        await world.said((WHALE,), sender=DRAGON, group="desk-g1", here=True)
+    assert missed(await world.store.traffic(0), DRAGON, "20002", 0) == {}
+    assert await world.watch.check() == []
+
+    await world.chatter((WHALE,), MISSED)  # a real group still tells
+    assert await world.watch.check() == [DRAGON]
+
+
 async def test_a_stuck_send_with_nothing_received(world: World) -> None:
     adapter = world.adapter(DRAGON)
     await world.said((DRAGON,))
@@ -217,6 +232,28 @@ async def test_a_stuck_send_with_nothing_received(world: World) -> None:
     assert await world.watch.check() == []  # it worked after that failure
     world.now[0] += WINDOW  # and once the message is too old to see, so is the failure
     assert await world.watch.check() == []
+
+
+async def test_talking_to_it_on_the_desk_is_not_hearing_from_the_platform(world: World) -> None:
+    """The desk shows her private chat with you: what you type there never went through QQ."""
+    desk = {"sender": "900000009", "group": "900000009", "kind": "private", "here": True}
+    await world.chatter((WHALE,), MISSED)
+    assert await world.watch.check() == [DRAGON]
+    world.now[0] += 60
+    await world.said((DRAGON,), **desk)
+    await world.watch.check()
+    assert world.state(DRAGON) == "deaf"
+    world.now[0] += 60
+    await world.said((DRAGON,), sender="900000009", group="900000009", kind="private")  # the same chat, on QQ
+    await world.watch.check()
+    assert world.state(DRAGON) == "connected"
+
+    # Nor does it hide the signs: a stuck send while you two talk here still tells.
+    world.now[0] += QUIET + 1
+    world.adapter(DRAGON).stuck_send_at = world.now[0]
+    world.now[0] += 1
+    await world.said((DRAGON,), **desk)
+    assert await world.watch.check() == [DRAGON]
 
 
 async def test_stopping_it_on_purpose_ends_the_mark(world: World) -> None:

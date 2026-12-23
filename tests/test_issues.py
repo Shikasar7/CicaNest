@@ -299,6 +299,6 @@ async def test_the_issues_api(client: httpx.AsyncClient) -> None:
 def test_the_recorder_knows_it_in_its_prompt() -> None:
     channel = BotChannel(1, GROUP, "Demo群", True, "occasional", "", "你是阿克。", 12)
     bot = BotConfig("qq:20000", "qq:20000", "20000", "阿克", (), "m", "live", {1: channel})
-    assert Brain._persona(bot, channel) == "你是阿克。"
+    assert Brain.persona(bot, channel) == "你是阿克。"
     recorder = replace(channel, recorder=True, persona="")
-    assert Brain._persona(bot, recorder) == f"你是群里的阿克。\n{RECORDER_HINT}"
+    assert Brain.persona(bot, recorder) == f"你是群里的阿克。\n{RECORDER_HINT}"

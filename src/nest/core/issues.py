@@ -24,6 +24,7 @@ from typing import Any
 
 from nest.adapters.base import parse_recipient
 from nest.adapters.registry import can, place_of
+from nest.core.identity import sender_ids
 from nest.llm.base import ChatMessage, ProviderError
 from nest.llm.purpose import for_purpose
 from nest.llm.runtime import ProviderUnavailable
@@ -245,18 +246,18 @@ class IssueKeeper:
         channel_id = channel.channel_id
         mark = await self.repo.read_to(channel_id)
         if mark is None:
-            latest = await self._store.recent(channel_id, limit=BATCH)
+            latest = await self._store.heard(channel_id, limit=BATCH)
             rows = [row for row in latest if row["sent_at"] > self._clock() - FIRST_LOOK]
             if not rows:
                 if latest:
                     await self.repo.set_read_to(channel_id, latest[-1]["id"])
                 return 0, False
         else:
-            rows = await self._store.after(channel_id, mark[0], limit=BATCH)
+            rows = await self._store.after(channel_id, mark[0], limit=BATCH, heard=True)
             if not rows:
                 return 0, False
         more = len(rows) == BATCH
-        bots = set(self._brain.our_accounts)
+        bots = sender_ids(self._brain.our_accounts, channel.channel)
         if all(row.get("from_self") or row["sender_id"] in bots for row in rows):
             await self.repo.set_read_to(channel_id, rows[-1]["id"])
             return 0, more
@@ -269,7 +270,9 @@ class IssueKeeper:
         messages = build_review_prompt(
             group=group,
             bot_names=[b.name for b in self._brain.bots.values()],
-            context=await self._store.recent(channel_id, limit=CONTEXT, before=rows[0]["id"]),
+            context=await self._store.heard(
+                channel_id, limit=CONTEXT, before=min((r["sent_at"], r["id"]) for r in rows)
+            ),
             batch=rows,
             known=await self.repo.since(group_id, self._clock() - KNOWN_DAYS * 86400),
             bots=bots,

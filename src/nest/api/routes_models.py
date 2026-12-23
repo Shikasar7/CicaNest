@@ -54,7 +54,7 @@ OPTIONS = {
     "openai_responses": ("proxy", "timeout", "extra_body", "input_format"),
     "anthropic": ("proxy", "timeout", "extra_body", "auth_header", "effort", "web_search"),
     "gemini": ("proxy", "timeout", "temperature", "extra_body", "effort"),
-    "codex": ("proxy", "timeout", "auth_file"),
+    "codex": ("proxy", "timeout", "auth_file", "effort"),
 }
 RESERVED_BODY = (
     "model",
@@ -642,12 +642,10 @@ async def provider_models(request: Request, body: ModelListRequest) -> dict[str,
     for: with another address, the key has to be typed again."""
     state = request.app.state
     kind = _kind(body.kind)
-    if kind == "codex":
-        raise _invalid("Codex 订阅不能获取模型列表")
     base_url = _base_url(kind, body.base_url)
     options = _options(kind, {k: v for k, v in (body.options or {}).items() if k != "extra_body"})
     key = _key_input(kind, body.key, False) or ""
-    if not key and body.provider_id:
+    if not key and body.provider_id and kind != "codex":
         stored = await state.repo.get_provider(body.provider_id)
         if stored is not None and stored.kind != "codex" and _same_server(stored.base_url, base_url):
             _reload_secrets(state, strict=False)
@@ -658,6 +656,7 @@ async def provider_models(request: Request, body: ModelListRequest) -> dict[str,
             base_url,
             key,
             auth_header=options.get("auth_header", "x-api-key"),
+            auth_file=options.get("auth_file", "~/.codex/auth.json"),
             proxy=options.get("proxy") or None,
             wait=min(float(options.get("timeout", 15)), 30.0),
         )

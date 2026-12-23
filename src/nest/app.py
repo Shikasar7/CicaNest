@@ -7,7 +7,7 @@ import functools
 import logging
 import time
 from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from functools import partial
 from typing import Any
 
@@ -118,7 +118,6 @@ from nest.net import machine_names, tailscale_self
 from nest.qr_guard import QRGuard
 from nest.remote import RemoteAccess, Throttle
 from nest.secrets import SecretStore
-from nest.storage.accounts import list_accounts
 from nest.storage.avatars import AvatarStore
 from nest.storage.birthdays import BirthdayStore
 from nest.storage.bots import BotRepo
@@ -186,10 +185,33 @@ async def _open_up(app: FastAPI) -> None:
     settings = app.state.settings
     await learn_names(app)
     app.state.access.remote = True
-    app.state.name_learner = asyncio.create_task(_keep_learning_names(app))
     log.info("远程访问已开启：局域网和 Tailscale 里的设备可以用密码登录（端口 %d）", settings.port)
     if not await app.state.remote.password_set():
         log.warning("还没有设置登录密码，其他设备暂时登录不了：在「系统」页设置，或运行 nest set-password")
+
+
+async def _cancel_learner(task: asyncio.Task[None]) -> None:
+    task.cancel()
+    with suppress(asyncio.CancelledError):
+        await task
+
+
+@asynccontextmanager
+async def _running(logs: LogBuffer) -> AsyncIterator[AsyncExitStack]:
+    """Keep logging through cleanup. A teardown error must not hide the startup failure."""
+    with attached(logs):
+        shutdown = AsyncExitStack()
+        try:
+            yield shutdown
+        except BaseException:
+            try:
+                await shutdown.aclose()
+            except BaseException:
+                log.exception("nest 异常退出时清理资源失败")
+            raise
+        else:
+            await shutdown.aclose()
+            log.info("nest 已停止")
 
 
 def create_app(
@@ -215,8 +237,9 @@ def create_app(
             asyncio.get_running_loop(),
             secrets=partial(_secret_values, app),
         )
-        with attached(app.state.logs):
+        async with _running(app.state.logs) as shutdown:
             db = await Database.open(settings.db_path)
+            shutdown.push_async_callback(db.close)
             secrets = SecretStore(settings.home / ".env")
             repo = BotRepo(db)
             app.state.db = db
@@ -228,6 +251,8 @@ def create_app(
             app.state.remote = RemoteAccess(db)
             if settings.remote:
                 await _open_up(app)
+                app.state.name_learner = asyncio.create_task(_keep_learning_names(app))
+                shutdown.push_async_callback(_cancel_learner, app.state.name_learner)
             # Plugins first: a trusted one's code may add kinds of model and platforms the rest is built with.
             app.state.plugins = PluginManager(db, settings.data_dir / "plugins")
             await app.state.plugins.load()
@@ -235,14 +260,25 @@ def create_app(
             app.state.providers = ProviderRegistry.build(
                 await repo.providers(), secrets, repo.record_llm_call, factory=app.state.provider_factory
             )
+            shutdown.push_async_callback(app.state.providers.aclose)
+
+            # Shutdown order differs from construction order. Stop producers, disconnect the hub and store
+            # what arrived, then cancel brain work and its child jobs, then store what those said last and
+            # end the dispatcher, then release tools and learning services.
+            # Register before start/load: either can fail after launching a background task.
+            services = await shutdown.enter_async_context(AsyncExitStack())
+            delivery = await shutdown.enter_async_context(AsyncExitStack())
+            jobs = await shutdown.enter_async_context(AsyncExitStack())
+            intake = await shutdown.enter_async_context(AsyncExitStack())
+
             app.state.brain = Brain(
                 repo,
                 app.state.store,
                 app.state.providers,
                 app.state.broadcaster,
                 policy=policy,
-                our_accounts={a.self_id for a in await list_accounts(db)},
             )
+            intake.push_async_callback(app.state.brain.stop)
             await ToneRepo(db).seed()  # 语气: the built-in ones, never overwriting an edited one
             await app.state.brain.load()
             app.state.hub = Hub(
@@ -273,6 +309,7 @@ def create_app(
                 db, app.state.brain, app.state.broadcaster, lambda: app.state.brain.bots
             )
             app.state.brain.life = app.state.life
+            services.push_async_callback(app.state.life.stop)
             await app.state.life.start()
             app.state.brain.desk = app.state.desk
             app.state.reactions = ReactionSettings(db)
@@ -295,10 +332,13 @@ def create_app(
                 if sandbox_docker is not None or docker_cli() is not None
                 else None
             )
+            if app.state.sandbox is not None:
+                services.push_async_callback(app.state.sandbox.stop)
             app.state.approvals = ApprovalKeeper(db, app.state.broadcaster)
             app.state.executor = ExecutorHub(app.state.broadcaster, approvals=app.state.approvals)
             await app.state.approvals.start()
             app.state.mcp = McpHub(db, app.state.plugins, app.state.sandbox, secrets, app.state.broadcaster)
+            services.push_async_callback(app.state.mcp.close)
             await app.state.mcp.load()
             app.state.painter = PainterHub(
                 db,
@@ -316,6 +356,7 @@ def create_app(
                 app.state.broadcaster,
                 functools.partial(_face, app.state.avatars),
             )
+            services.push_async_callback(app.state.drawing.stop)
             app.state.brain.tools = CompanionTools(
                 app.state.brain,
                 proxy=SettingsRepo(db).fetch_proxy,
@@ -331,6 +372,7 @@ def create_app(
                 drawing=app.state.drawing,
             )
             app.state.tasks = TaskKeeper(db, app.state.brain, app.state.broadcaster)
+            jobs.push_async_callback(app.state.tasks.stop)
             app.state.brain.tasks = app.state.tasks
             app.state.routines = RoutineKeeper(db, app.state.brain, app.state.broadcaster)
             app.state.brain.routines = app.state.routines
@@ -342,6 +384,7 @@ def create_app(
                 vision=lambda: app.state.stickers.vision(),
                 drawing=app.state.drawing,
             )
+            jobs.push_async_callback(app.state.games.stop)
             app.state.brain.games = app.state.games
             app.state.stickers = StickerKeeper(
                 db,
@@ -352,12 +395,14 @@ def create_app(
                 transport=watch_transport,
                 painter=app.state.painter,
             )
+            services.push_async_callback(app.state.stickers.stop)
             await app.state.stickers.start()
             app.state.stickers.adapters = app.state.hub.adapters
             app.state.brain.stickers = app.state.hub.stickers = app.state.stickers
             app.state.sticker_packs = PackKeeper(
                 db, app.state.stickers, app.state.avatars, app.state.broadcaster, lambda: app.state.brain.bots
             )
+            services.push_async_callback(app.state.sticker_packs.stop)
             await app.state.sticker_packs.start()
             app.state.brain.packs = app.state.sticker_packs
             app.state.pet_art = PetArtKeeper(
@@ -368,6 +413,7 @@ def create_app(
                 lambda: app.state.brain.bots,
                 settings.data_dir / "pet-art",
             )
+            services.push_async_callback(app.state.pet_art.stop)
             await app.state.pet_art.start()
             app.state.speech = SpeechKeeper(db, app.state.secrets, transport=watch_transport)
             await app.state.speech.reload()
@@ -380,6 +426,7 @@ def create_app(
                 default_provider=app.state.brain.default_provider,
                 our_accounts=app.state.brain.our_accounts,
             )
+            services.push_async_callback(app.state.slang.stop)
             await app.state.slang.start()
             app.state.brain.slang = app.state.slang
             app.state.memory = MemoryKeeper(
@@ -390,6 +437,7 @@ def create_app(
                 SettingsRepo(db),
                 bots=app.state.brain,
             )
+            services.push_async_callback(app.state.memory.stop)
             await app.state.memory.start()
             app.state.brain.memory = app.state.memory
             app.state.knowledge = KnowledgeService(
@@ -403,6 +451,7 @@ def create_app(
                 if knowledge_transport
                 else None,
             )
+            services.push_async_callback(app.state.knowledge.stop)
             await app.state.knowledge.start()
             app.state.brain.knowledge = app.state.knowledge
             app.state.knowledge.forwarder = GapForwarder(app.state.knowledge.gaps, app.state.brain.forward)
@@ -416,6 +465,8 @@ def create_app(
             app.state.brain.screenshots.desk_media = app.state.desk_media
             app.state.started_at = time.time()
             app.state.backing_up = asyncio.Lock()
+            delivery.push_async_callback(app.state.hub.finish)
+            intake.push_async_callback(app.state.hub.disconnect)
             await app.state.hub.start()
             app.state.watcher = Watcher(
                 db,
@@ -426,6 +477,7 @@ def create_app(
                 policy=watch_policy,
                 transport=watch_transport,
             )
+            intake.push_async_callback(app.state.watcher.stop)
             await app.state.watcher.start()
             app.state.housekeeper = Housekeeper(
                 db,
@@ -435,13 +487,17 @@ def create_app(
                 slang=app.state.slang,
                 memory=app.state.memory,
             )
+            intake.push_async_callback(app.state.housekeeper.stop)
             await app.state.housekeeper.start()
+            intake.push_async_callback(app.state.qr_guard.stop)
             await app.state.qr_guard.start()
             app.state.deaf_watch = DeafWatch(app.state.hub, app.state.store)
+            intake.push_async_callback(app.state.deaf_watch.stop)
             await app.state.deaf_watch.start()
             app.state.offline_alert = OfflineAlert(
                 app.state.hub, app.state.brain.send_private, partial(offline_alert_settings, app.state)
             )
+            intake.push_async_callback(app.state.offline_alert.stop)
             await app.state.offline_alert.start()
             app.state.issues = IssueKeeper(
                 db,
@@ -451,14 +507,18 @@ def create_app(
                 app.state.broadcaster,
                 partial(digest_settings, app.state),
             )
+            intake.push_async_callback(app.state.issues.stop)
             await app.state.issues.start()
             app.state.birthdays = BirthdayKeeper(BirthdayStore(db), app.state.brain)
+            intake.push_async_callback(app.state.birthdays.stop)
             await app.state.birthdays.start()
             app.state.group_games = GroupGames(db, app.state.brain)
             await app.state.group_games.load()
             app.state.brain.group_games = app.state.group_games
             app.state.openers = OpenerKeeper(db, app.state.brain, app.state.group_games)
+            intake.push_async_callback(app.state.openers.stop)
             await app.state.openers.start()
+            intake.push_async_callback(app.state.reminders.stop)
             await app.state.reminders.start()
             app.state.outreach = OutreachKeeper(
                 app.state.brain,
@@ -470,6 +530,7 @@ def create_app(
             app.state.market = MarketWatch(
                 SettingsRepo(db), app.state.plugins, app.state.broadcaster, lambda: app.state.fetch_transport
             )
+            intake.push_async_callback(app.state.market.stop)
             await app.state.market.start()
             app.state.initiative = InitiativeKeeper(
                 db,
@@ -477,6 +538,8 @@ def create_app(
             )
             app.state.outreach.rhythm = app.state.initiative.rhythm
             await app.state.initiative.start()
+            intake.push_async_callback(app.state.initiative.rhythm.save)
+            intake.push_async_callback(app.state.outreach.stop)
             await app.state.outreach.start()
             app.state.keepsake_drafts = KeepsakeDrafter(
                 app.state.brain,
@@ -484,8 +547,10 @@ def create_app(
                 app.state.broadcaster,
                 partial(_history_days, app.state),
             )
+            intake.push_async_callback(app.state.keepsake_drafts.stop)
             await app.state.keepsake_drafts.start()
             await app.state.tasks.start()
+            intake.push_async_callback(app.state.routines.stop)
             await app.state.routines.start()
             if app.state.sandbox is not None:
                 await app.state.sandbox.start()
@@ -495,44 +560,7 @@ def create_app(
                 len(app.state.hub.adapters),
                 len(app.state.brain.bots),
             )
-            try:
-                yield
-            finally:
-                learner = getattr(app.state, "name_learner", None)
-                if learner is not None:
-                    learner.cancel()
-                await app.state.routines.stop()
-                await app.state.games.stop()
-                await app.state.tasks.stop()
-                await app.state.drawing.stop()
-                await app.state.mcp.close()
-                if app.state.sandbox is not None:
-                    await app.state.sandbox.stop()
-                await app.state.keepsake_drafts.stop()
-                await app.state.outreach.stop()
-                await app.state.initiative.rhythm.save()
-                await app.state.market.stop()
-                await app.state.reminders.stop()
-                await app.state.openers.stop()
-                await app.state.birthdays.stop()
-                await app.state.issues.stop()
-                await app.state.offline_alert.stop()
-                await app.state.deaf_watch.stop()
-                await app.state.qr_guard.stop()
-                await app.state.housekeeper.stop()
-                await app.state.watcher.stop()
-                await app.state.hub.stop()
-                await app.state.brain.stop()
-                await app.state.slang.stop()
-                await app.state.memory.stop()
-                await app.state.knowledge.stop()
-                await app.state.life.stop()
-                await app.state.pet_art.stop()
-                await app.state.sticker_packs.stop()
-                await app.state.stickers.stop()
-                await app.state.providers.aclose()
-                await db.close()
-                log.info("nest 已停止")
+            yield
 
     app = FastAPI(title="nest", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.state.settings = settings

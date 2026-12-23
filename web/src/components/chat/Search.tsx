@@ -20,7 +20,7 @@ function around(text: string, words: string[]): string {
 export function Search({ botId, name, onPick, onClose }: {
   botId: string
   name: string
-  onPick: (messageId: number) => void
+  onPick: (message: Found) => void
   onClose: () => void
 }) {
   const [query, setQuery] = useState('')
@@ -80,7 +80,7 @@ export function Search({ botId, name, onPick, onClose }: {
             <li key={m.id}>
               <button
                 type="button"
-                onClick={() => onPick(m.id)}
+                onClick={() => onPick(m)}
                 className="w-full rounded-2xl px-3 py-2 text-left hover:bg-muted"
               >
                 <span className="flex items-baseline justify-between gap-2 text-[11px] text-muted-foreground">

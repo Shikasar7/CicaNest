@@ -34,6 +34,7 @@ from nest.adapters.common import download
 from nest.adapters.registry import capabilities_of
 from nest.core.broadcast import Broadcaster
 from nest.core.events import ChannelRef, MessageEvent, Segment
+from nest.core.identity import sender_ids
 from nest.core.painting import PainterHub
 from nest.core.segments import render_text
 from nest.llm.base import ChatMessage, ProviderError
@@ -475,7 +476,7 @@ class StickerKeeper:
             event.backfilled
             or event.from_self
             or channel.kind != "group"
-            or event.sender_id in self.our_accounts
+            or event.sender_id in sender_ids(self.our_accounts, channel)
         ):
             return
         group_key = group_key_of(channel)

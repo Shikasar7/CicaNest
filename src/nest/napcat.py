@@ -29,6 +29,9 @@ PASSWORD_FAILED = re.compile(r"密码登录(?:失败|错误)[：:]?\s*([^\n]*)")
 SCAN_FAILED = re.compile(r"\[Login\] Login Error\s*,\s*Err(?:Type|Info):\s*([^\n]*)")
 SCAN_EXPIRED = re.compile(r"1\s+ErrCode:\s*3\b")  # the code ran out: NapCat shows a new one by itself
 ASKS_FOR_SCAN = "请扫描下面的二维码"
+LOGGED_IN = "OneBot11 适配器初始化完成"  # QQ is in and the ports nest connects to are opening
+KICKED = "[KickedOffLine]"  # QQ ended the login: the saved one is no good any more
+SKIPPED_SAVED = "没有 -q 指令指定快速登录"
 
 # The image nest makes a container from. NapCat stopped in 2026-11 and its image left Docker Hub, so a machine
 # that does not have it yet needs one of its own (docker load, a mirror): 平台接入 → 「QQ 容器的镜像」.
@@ -263,11 +266,34 @@ def run_args(
     return [*args, image]
 
 
+def _this_start(log: str) -> str:
+    """The log since NapCat last started, without colours."""
+    text = ANSI.sub("", log)
+    return text[text.rfind(BOOT) :] if BOOT in text else text
+
+
+def logged_in(log: str) -> bool:
+    """QQ has logged in since NapCat last started, and has not asked for a scan after that."""
+    text = _this_start(log)
+    return text.rfind(LOGGED_IN) > text.rfind(ASKS_FOR_SCAN)
+
+
+def saved_login_untried(log: str) -> bool:
+    """NapCat lost its connection and started itself again without trying the saved login. It does that every
+    time, and then may not even show a QR code; a restart of the container does try it. Not after QQ ended
+    the login itself: the saved one is refused then."""
+    text = ANSI.sub("", log)
+    start = text.rfind(BOOT)
+    if start < 0 or SKIPPED_SAVED not in text[start:] or logged_in(log):
+        return False
+    before = text[:start]
+    return KICKED not in before[max(0, before.rfind(BOOT)) :]
+
+
 def scan_failed(log: str) -> str | None:
     """Why the last scan did not log in, when it did not. QQ then asks for no new code, and the old one stays
     in its file looking as good as ever: only a restart brings a new one (ErrCode 5)."""
-    text = ANSI.sub("", log)
-    text = text[text.rfind(BOOT) :] if BOOT in text else text
+    text = _this_start(log)
     failures = list(SCAN_FAILED.finditer(text))
     if not failures:
         return None
@@ -284,8 +310,7 @@ def scan_failed(log: str) -> str | None:
 def login_trouble(log: str) -> str | None:
     """Why NapCat's QQ is stuck, neither logged in nor waiting for a scan, read from the container's log
     since it last started; None when the log shows nothing stuck. Never repeats the log's links."""
-    text = ANSI.sub("", log)
-    text = text[text.rfind(BOOT) :] if BOOT in text else text
+    text = _this_start(log)
     quick = QUICK_FAILED.findall(text)
     said = f"（QQ 说：{quick[-1].strip()[:60]}）" if quick else ""
     if "需要验证码" in text:

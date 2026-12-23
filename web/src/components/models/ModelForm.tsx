@@ -138,6 +138,7 @@ export function ModelForm({
     const options: ProviderOptions = {}
     if (form.proxy.trim()) options.proxy = form.proxy.trim()
     if (form.kind === 'anthropic') options.auth_header = form.auth_header
+    if (form.kind === 'codex' && form.auth_file.trim()) options.auth_file = form.auth_file.trim()
     try {
       const result = await sendJson<ProviderModels>('POST', '/api/providers/models', {
         kind: form.kind,
@@ -270,6 +271,9 @@ export function ModelForm({
                 setServerError(null)
                 const kind = e.target.value as ProviderKind
                 draft.set((current) => withKind(current, kind))
+                // What another kind of interface offered says nothing about this one.
+                setModels([])
+                setListing({ busy: false })
               }}
             >
               {kinds >= 0 && MODEL_KINDS.map((k) => (
@@ -342,7 +346,7 @@ export function ModelForm({
               ? undefined
               : (listing.text ??
                 (form.kind === 'codex'
-                  ? '接口文档里的模型 ID'
+                  ? '点「获取列表」，看这个登录能用哪些模型'
                   : '接口文档里的模型 ID，例如 deepseek-chat；也可以点「获取列表」，用上面的地址和密钥去问'))
           }
           warning={listing.failed ? listing.text : undefined}
@@ -359,19 +363,17 @@ export function ModelForm({
                   spellCheck={false}
                   onChange={(e) => update({ model: e.target.value })}
                 />
-                {form.kind !== 'codex' && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    className="shrink-0"
-                    disabled={listing.busy || !form.base_url.trim()}
-                    onClick={() => void fetchModels()}
-                  >
-                    {listing.busy ? '获取中…' : '获取列表'}
-                  </Button>
-                )}
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="shrink-0"
+                  disabled={listing.busy || (form.kind !== 'codex' && !form.base_url.trim())}
+                  onClick={() => void fetchModels()}
+                >
+                  {listing.busy ? '获取中…' : '获取列表'}
+                </Button>
               </div>
-              {models.length > 0 && form.kind !== 'codex' && (
+              {models.length > 0 && (
                 <NativeSelect
                   aria-label="从获取到的模型里选"
                   className="w-full"
@@ -461,9 +463,11 @@ export function ModelForm({
           <Field
             label="思考档"
             hint={
-              form.kind === 'anthropic'
-                ? '低最快，但常跳过思考，偶尔会把“该怎么接”写进回复；中和高回复前先想一下，稍慢，也多用一点 token'
-                : '低最快，聊天够用；中和高想得更久，稍慢，也多用一点 token（Gemini 2.x 按思考预算换算）'
+              form.kind === 'codex'
+                ? '低最快，聊天够用；中和高想得更久，也更费订阅额度，选高最好把超时调长一些。画图不受影响'
+                : form.kind === 'anthropic'
+                  ? '低最快，但常跳过思考，偶尔会把“该怎么接”写进回复；中和高回复前先想一下，稍慢，也多用一点 token'
+                  : '低最快，聊天够用；中和高想得更久，稍慢，也多用一点 token（Gemini 2.x 按思考预算换算）'
             }
           >
             {(control) => (
@@ -473,7 +477,8 @@ export function ModelForm({
                 value={form.effort}
                 onChange={(e) => update({ effort: e.target.value as ModelFormState['effort'] })}
               >
-                <option value="low">低（默认）</option>
+                {form.kind === 'codex' && <option value="">模型默认</option>}
+                <option value="low">{form.kind === 'codex' ? '低' : '低（默认）'}</option>
                 <option value="medium">中</option>
                 <option value="high">高</option>
               </NativeSelect>

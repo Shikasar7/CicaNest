@@ -242,3 +242,48 @@ async def test_the_tray_quiet_reaches_nest(world: World) -> None:  # noqa: F811
     assert outreach.idle == 3 and outreach.quiet_until > time.time() + 800
     await world.http.post("/api/desk/presence", json={"idle": 3, "quiet": "很久"})  # not a number: not quiet
     assert outreach.quiet_until == 0
+
+
+async def test_her_own_limit_and_none_once_she_moved_out(world: World) -> None:  # noqa: F811
+    chat = await private_chat(world)
+    clock = Clock(time.mktime((2026, 11, 24, 12, 10, 0, 0, 0, -1)))
+    outreach = await keeper(world, clock, quiet_chat=0, gap=60, per_bot_daily=5)
+    life = world.state.life
+    await life.set_profile(WHALE, {**(await life.profiles())[WHALE], "outreach": 1})
+    model = world.state.providers.runtimes["ark"].provider
+    model.queue("分享一下：饼干烤糊了")
+    assert await outreach.tick() == 1
+    clock.at += 120
+    assert outreach.why_not(WHALE, clock.at, 1) == "她今天已经主动找过好几次了"
+    model.queue("吃午饭了吗？")
+    assert await outreach.tick() == 0  # her own limit, not everyone's five
+    assert len(await hers(world, chat)) == 1
+
+    await life.set_profile(WHALE, {**(await life.profiles())[WHALE], "outreach": None, "home": False})
+    clock.at += 3600
+    assert await outreach.tick() == 0  # moved out of the 小窝: she does not come herself
+    assert len(await hers(world, chat)) == 1
+
+
+async def test_outreach_uses_activity_but_only_shares_visible_text(world: World) -> None:  # noqa: F811
+    from nest.core.events import MessageEvent
+
+    chat = await private_chat(world)
+    ref = world.bot(WHALE).channels[chat].channel
+    store = world.state.store
+    clock = Clock(TEN)
+    outreach = await keeper(world, clock, gap=60)
+    provider = world.state.providers.runtimes["ark"].provider
+    for text, stamp in (("旧话题", TEN - 9000), ("当前话题", TEN - 8000), ("藏起来", TEN - 30)):
+        row = await store.save(MessageEvent(ref, text, "7", "小明", (), text, stamp))
+        assert row
+        if text == "当前话题":
+            await store.start_topic(row["id"], [chat])
+        if text == "藏起来":
+            await store.set_hidden(row["id"], True)
+    assert await outreach.tick() == 0 and not provider.requests
+    clock.at += 120
+    provider.queue("SKIP")
+    await outreach.tick()
+    prompt = provider.requests[-1][-1].content
+    assert "当前话题" in prompt and "藏起来" not in prompt and "旧话题" not in prompt

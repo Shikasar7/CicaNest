@@ -259,7 +259,7 @@ function QQServices({ system, reload }: { system: SystemView; reload: () => void
         <ContainerRow
           key={box.name}
           box={box}
-          who={system.accounts.find((a) => box.self_id && a.self_id === box.self_id)?.name ?? ''}
+          who={system.accounts.find((a) => box.self_id && a.id === `qq:${box.self_id}`)?.name ?? ''}
           reload={reload}
           onThisMachine={onThisMachine}
         />

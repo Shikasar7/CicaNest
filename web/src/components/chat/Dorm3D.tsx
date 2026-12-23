@@ -158,10 +158,13 @@ const tool =
 export default function Dorm3D({
   residents,
   light,
+  picked,
   onPick,
 }: {
   residents: LifePerson[]
   light: Daylight
+  /** Whose day is open beside the room. */
+  picked?: string | null
   onPick: (id: string) => void
 }) {
   const { botsVersion } = useLive()
@@ -378,7 +381,7 @@ export default function Dorm3D({
   if (failed) {
     return (
       <p className="m-auto rounded-2xl border border-dashed p-6 text-center text-sm text-muted-foreground">
-        这台电脑画不了 3D，先看线稿的吧。
+        这台电脑画不了 3D，先看全屋的吧。
       </p>
     )
   }
@@ -488,7 +491,7 @@ export default function Dorm3D({
         {!editing && (
           <div className="pointer-events-none absolute inset-x-3 bottom-3 flex flex-wrap items-center gap-2 text-xs">
             <span className="rounded-full bg-card/80 px-3 py-1 text-muted-foreground max-sm:hidden">
-              {shown.length ? '点小人戳一下，点名字看她的今天；灯和电视能开关；拖动转一转，滚轮放大' : '现在没有人在这里'}
+              {shown.length ? '点小人戳一下，点名字或下面的头像看她的今天；灯和电视能开关；拖动转一转，滚轮放大' : '现在没有人在这里'}
             </span>
             <span className="pointer-events-auto ml-auto flex gap-2">
               <button
@@ -509,6 +512,32 @@ export default function Dorm3D({
           </div>
         )}
       </div>
+      {!editing && residents.length > 0 && (
+        <div role="group" aria-label="她们的今天" className="flex gap-1.5 overflow-x-auto pb-0.5 text-xs">
+          <span className="shrink-0 self-center pr-0.5 text-muted-foreground">她们的今天</span>
+          {residents.map((p) => (
+            <button
+              key={p.bot_id}
+              type="button"
+              aria-pressed={picked === p.bot_id}
+              onClick={() => onPick(p.bot_id)}
+              title={`看${p.name}今天的日程和生活设定`}
+              className={cn(
+                'flex max-w-56 shrink-0 items-center gap-1.5 rounded-full border py-0.5 pr-3 pl-0.5',
+                picked === p.bot_id ? 'border-primary/40 bg-primary/10 text-primary' : 'hover:bg-muted',
+              )}
+            >
+              <BotGlyph name={p.name} id={p.bot_id} size="sm" />
+              <span className="font-medium">{p.name}</span>
+              {p.now && (
+                <span className="truncate text-muted-foreground">
+                  {p.now.room} · {p.now.doing}
+                </span>
+              )}
+            </button>
+          ))}
+        </div>
+      )}
       {draft && (
         <div className="rounded-2xl border bg-card p-2">
           <div role="tablist" className="flex gap-1 pb-1.5 text-xs">

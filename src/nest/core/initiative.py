@@ -196,7 +196,7 @@ def apply_to(values: dict[str, Any], chatter: Any, outreach: Any, brain: Any) ->
             quiet_until=values["quiet_until"],
         )
         outreach.learns = values["rhythm"]
-    brain.small = {
+    brain.models.by_purpose = {
         "chatter": values["chatter_provider"],
         "outreach": values["chatter_provider"],
         "life": values["life_provider"],

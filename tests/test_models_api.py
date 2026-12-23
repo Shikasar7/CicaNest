@@ -796,7 +796,7 @@ async def test_an_unreadable_env_blocks_changes_but_not_the_listing(
 
 
 async def test_listing_models_reuses_a_saved_key_only_for_its_own_server(
-    nest: Nest, monkeypatch: pytest.MonkeyPatch
+    nest: Nest, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     asked: list[tuple[str, str, str, dict[str, Any]]] = []
 
@@ -823,8 +823,17 @@ async def test_listing_models_reuses_a_saved_key_only_for_its_own_server(
     await nest.call("POST", "/api/providers/models", claude)
     assert asked[-1][3]["auth_header"] == "bearer"
 
-    codex = await nest.call("POST", "/api/providers/models", {"kind": "codex", "base_url": ""})
-    assert codex.status_code == 422 and "Codex 订阅不能获取模型列表" in codex.text
+    login = tmp_path / "other.json"
+    login.write_text("{}", encoding="utf-8")
+    codex = {"kind": "codex", "base_url": "", "provider_id": "ark", "options": {"auth_file": str(login)}}
+    assert (await nest.call("POST", "/api/providers/models", codex)).json()["ok"] is True
+    assert asked[-1][:3] == ("codex", "https://chatgpt.com/backend-api/codex", "")  # no key goes to Codex
+    assert asked[-1][3]["auth_file"] == str(login)
+    asks = len(asked)
+    elsewhere = await nest.call(
+        "POST", "/api/providers/models", codex | {"base_url": "https://relay.example"}
+    )
+    assert elsewhere.status_code == 422 and len(asked) == asks  # the login goes to chatgpt.com only
     assert all("ark-secret" not in text for text in nest.bodies)
 
 

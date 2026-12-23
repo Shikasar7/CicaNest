@@ -127,6 +127,7 @@ def request_parts(messages: Sequence[ChatMessage]) -> tuple[str, list[dict[str, 
 
 class Anthropic:
     streams = True
+    sees = True  # takes pictures (nest.llm.runtime can_see)
 
     def __init__(
         self,

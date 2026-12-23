@@ -191,14 +191,13 @@ async def world(tmp_path: Path) -> AsyncIterator[World]:
         yield w
 
 
-def running(home: Path, policy: WatchPolicy) -> Any:
+def running(home: Path, policy: WatchPolicy, *, web: Web | None = None) -> Any:
     """The app on a seeded home (seeded now unless it already is), as an async context manager."""
 
     @asynccontextmanager
     async def context() -> AsyncIterator[World]:
         if not (home / "data" / "nest.db").exists():
             await seed(home)
-        web = Web()
         adapters: dict[str, FakeAdapter] = {}
         models: dict[str, FakeProvider] = {}
 
@@ -235,6 +234,8 @@ def running(home: Path, policy: WatchPolicy) -> Any:
                 finally:
                     drainer.cancel()
 
+    if web is None:
+        web = Web()
     return context()
 
 
@@ -897,10 +898,20 @@ async def test_overdue_watches_run_once_staggered_after_a_restart(tmp_path: Path
             )
         )
     await db.close()
+    # The scheduler starts inside lifespan, before running() subscribes to its events.
+    # Prepare the pages before startup and hold only the responses until the listener is ready.
+    ready = asyncio.Event()
+    web = Web()
+
+    async def feed(request: httpx.Request) -> tuple[str, str]:
+        await ready.wait()
+        return rss("a"), "application/rss+xml"
+
+    for i in range(3):
+        web.pages[f"https://n{i}.example/rss"] = feed
     restarted = time.time()
-    async with running(tmp_path, WatchPolicy(tick=0.05, startup_delay=0.1, stagger=0.3)) as world:
-        for i in range(3):
-            world.web.pages[f"https://n{i}.example/rss"] = (rss("a"), "application/rss+xml")
+    async with running(tmp_path, WatchPolicy(tick=0.05, startup_delay=0.1, stagger=0.3), web=web) as world:
+        ready.set()
         await eventually(lambda: len(world.watch_events()) == 3, timeout=5)
         await asyncio.sleep(0.4)
         events = world.watch_events()

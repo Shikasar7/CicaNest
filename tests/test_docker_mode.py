@@ -38,6 +38,7 @@ class FakeDocker:
     accounts: dict[str, str] = field(default_factory=dict)  # container: the QQ number in its ACCOUNT
     qr: dict[str, tuple[bytes, int] | None] = field(default_factory=dict)  # container: (PNG, age in seconds)
     logs: dict[str, str] = field(default_factory=dict)  # container: the end of its output
+    started: str = ""  # when the containers started, as Docker says it
     calls: list[tuple[str, str]] = field(default_factory=list)
 
     @property
@@ -60,6 +61,7 @@ class FakeDocker:
             status="running" if running else "exited",
             ports=self.ports.get(name, ()),
             account=self.accounts.get(name, ""),
+            started_at=self.started,
         )
 
     def login_qr(self, name: str) -> tuple[bytes, int] | None:
@@ -252,6 +254,91 @@ async def test_a_qq_waiting_for_a_scan_nobody_makes_is_stopped(
     view = (await http.get("/api/system/qq/login", params={"container": "napcat-bot2"})).json()
     assert view["running"] is True and view["qr"]
     assert await guard.check() == [] and await guard.check() == []
+
+
+DROPPED = (  # NapCat's own restart after its connection broke
+    "NapCat Shell App Loading...\n01-01 01:00:00 [info] 正在快速登录  900000001\n"
+    "01-01 01:00:01 [info] [AdapterManager] OneBot11 适配器初始化完成\n"
+    "01-02 06:44:12 [info] 阿鲸 | 账号状态变更为离线\n"
+    "{kicked}"
+    "01-02 06:45:12 [warn] 阿鲸 | [Core] [Login] 账号已离线，正在重启 Worker 以重新创建 QQ 登录服务\n"
+    "NapCat Shell App Loading...\n"
+    "01-02 06:45:17 [\x1b[32minfo\x1b[39m] 没有 -q 指令指定快速登录，将使用二维码登录方式\n"
+)
+KICK = "01-02 06:44:13 [error] 阿鲸 | [KickedOffLine] [下线通知] 你的账号当前登录已失效，请重新登录。\n"
+
+
+async def test_a_dropped_qq_tries_its_saved_login_once(http: httpx.AsyncClient, box: FakeDocker) -> None:
+    box.states = {"napcat-bot1": True, "napcat-bot2": True}
+    box.ports = {name: (("6099/tcp", 6098),) for name in box.states}
+    box.accounts = {"napcat-bot1": "900000001", "napcat-bot2": "900000002"}
+    await http.patch("/api/system/settings", json={"snowluma_container": "napcat-bot1, napcat-bot2"})
+    guard = http._transport.app.state.qr_guard  # type: ignore[attr-defined]
+    # One lost its connection and shows no code at all; QQ ended the other's login.
+    box.logs = {"napcat-bot1": DROPPED.format(kicked=""), "napcat-bot2": DROPPED.format(kicked=KICK)}
+    assert await guard.check() == []
+    assert box.calls == [("restart", "napcat-bot1")]
+    await guard.check()  # still the same log: not again and again
+    assert box.calls == [("restart", "napcat-bot1")]
+
+    guard._tried.clear()
+    box.qr = {"napcat-bot1": (PNG, 5)}
+    await http.get("/api/system/qq/login", params={"container": "napcat-bot1"})
+    await guard.check()  # somebody is scanning its code
+    assert box.calls == [("restart", "napcat-bot1")]
+
+    box.logs["napcat-bot1"] = DROPPED.format(kicked="") + "[AdapterManager] OneBot11 适配器初始化完成\n"
+    box.qr = {}
+    await guard.check()  # scanned: logged in, nest is about to connect
+    assert box.calls == [("restart", "napcat-bot1")]
+
+
+async def test_a_new_login_is_not_deaf_any_more(http: httpx.AsyncClient, box: FakeDocker) -> None:
+    box.states = {"napcat-bot1": True}
+    box.ports = {"napcat-bot1": (("6099/tcp", 6098),)}
+    box.accounts = {"napcat-bot1": "900000001"}
+    await http.patch("/api/system/settings", json={"snowluma_container": "napcat-bot1"})
+    state = http._transport.app.state  # type: ignore[attr-defined]
+    hub, account = state.hub, "qq:900000001"
+    since = 1_700_000_000.0  # 2023-11-14T22:13:20Z
+    hub.mark_deaf(account, "收不到消息", since)
+    for started in ("", "2023-11-14T22:00:00.123456789Z"):  # unknown, or running since before that
+        box.started = started
+        await state.qr_guard.check()
+        assert account in hub.deaf
+    box.started = "2023-11-14T22:14:00.123456789Z"
+    await http.post("/api/system/snowluma/restart", params={"container": "napcat-bot1"})
+    assert account not in hub.deaf
+
+    box.started = ""
+    hub.mark_deaf(account, "收不到消息", since)
+    box.qr = {"napcat-bot1": (PNG, 5)}  # asks for a scan: logged out
+    await state.qr_guard.check()
+    assert account not in hub.deaf
+
+
+async def test_the_scan_panel_right_after_the_scan(http: httpx.AsyncClient, box: FakeDocker) -> None:
+    box.states = {"napcat-bot1": True}
+    box.accounts = {"napcat-bot1": "900000001"}
+    box.qr = {"napcat-bot1": (PNG, 20)}  # the file still looks fresh
+    box.logs = {
+        "napcat-bot1": "NapCat Shell App Loading...\n请扫描下面的二维码，然后在手Q上授权登录：\n"
+        "01-01 00:42:00 [info] [AdapterManager] OneBot11 适配器初始化完成\n"
+    }
+    await http.patch("/api/system/settings", json={"snowluma_container": "napcat-bot1"})
+    hub = http._transport.app.state.hub  # type: ignore[attr-defined]
+    asked: list[str] = []
+    hub.retry_now = asked.append
+    url, params = "/api/system/qq/login", {"container": "napcat-bot1"}
+    view = (await http.get(url, params=params)).json()
+    assert view["qr"] is None and "已经登上了" in view["detail"]
+    assert asked == ["qq:900000001"]
+
+    status = {"state": "deaf", "detail": "收不到消息"}
+    deaf = {"id": "qq:900000001", "self_id": "900000001", "name": "阿鲸", "status": status}
+    hub.account_views = lambda: [deaf]
+    view = (await http.get(url, params=params)).json()
+    assert view["logged_in"] is False and view["qr"] is None and "假在线" in view["detail"]
 
 
 async def test_the_login_qr_code_once_the_account_is_connected(tmp_path: Path, box: FakeDocker) -> None:

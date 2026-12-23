@@ -219,11 +219,11 @@ class ReminderKeeper:
     @for_purpose("reminder")
     async def _words(self, bot: BotConfig, channel: BotChannel, ask: str, what: str, now: float) -> str:
         messages = [
-            ChatMessage("system", self.brain._persona(bot, channel) or f"你是{bot.name}。"),
+            ChatMessage("system", self.brain.persona(bot, channel) or f"你是{bot.name}。"),
             ChatMessage("user", ask.format(now=now_label(now), what=what)),
         ]
         try:
-            completion, _, _ = await self.brain._complete(bot, messages, max_tokens=MAX_TOKENS)
+            completion, _, _ = await self.brain.models.complete(bot, messages, max_tokens=MAX_TOKENS)
         except (ProviderUnavailable, ProviderError) as exc:
             log.info("%s 写提醒的话失败（%s），用默认的一句", bot.name, exc)
             return ""
@@ -260,7 +260,7 @@ class ReminderKeeper:
             ChatMessage("user", "\n".join(said[-3:])),
         ]
         try:
-            completion, _, _ = await self.brain._complete(bot, messages, max_tokens=MAX_TOKENS)
+            completion, _, _ = await self.brain.models.complete(bot, messages, max_tokens=MAX_TOKENS)
         except (ProviderUnavailable, ProviderError) as exc:
             log.info("%s 没读出提醒（%s）", bot.name, exc)
             return ""

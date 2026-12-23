@@ -22,6 +22,8 @@ export type LifeProfile = {
   habits: string
   friends: string
   home: boolean
+  /** How many times a day she may come to you herself; null = as for everyone. Absent on an older nest. */
+  outreach?: number | null
   /** The day you first talked (YYYY-MM-DD), '' = as far as nest knows. */
   since?: string
 }

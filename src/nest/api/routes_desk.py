@@ -336,7 +336,13 @@ async def retry(request: Request, bot_id: str, message_id: int) -> dict[str, Any
     answers, asked = asked_before(await state.store.recent(chat.channel_id, limit=RETRY_LOOKBACK))
     if message_id not in {row["id"] for row in answers}:
         raise HTTPException(status_code=409, detail="只能让她把最新的一条重说一遍")
-    said = "\n".join(row["text"] for row in answers if row["text"])
+    # Identify the actual last turn first: filtering before asked_before could pair her answer
+    # with an older question. Never retract anything if the turn cannot be replayed in full.
+    turn = [*asked, *answers]
+    visible = await state.store.readable_by_id([row["id"] for row in turn])
+    if len(visible) != len(turn):
+        raise HTTPException(status_code=409, detail="这段问答有她看不到的消息，不能重说")
+    said = "\n".join(visible[row["id"]]["text"] for row in answers if visible[row["id"]]["text"])
     for row in answers:
         await state.desk.take_back([chat.channel], row["external_id"])
     state.brain.again(bot, chat, asked, said)

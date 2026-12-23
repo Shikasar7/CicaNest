@@ -8,6 +8,10 @@ code open in the console. The account stays logged out until the user logs it in
 the 系统 page starts the container and shows the code. While the console shows it (GET
 /api/system/qq/login asks every few seconds, see want()), the container is left alone.
 
+A connection that only broke is another matter: NapCat then starts itself again without trying the saved
+login, and may sit there for hours, not even asking for a scan. Its container is restarted once, which does
+try it (napcat.saved_login_untried). Not when QQ ended the login itself: the saved one is refused then.
+
 Only NapCat containers (the ones whose code nest can read) in the docker setup are watched.
 Each check also keeps every account's connection in step with its container (Hub.hold): a container
 stopped by hand is not connected to over and over, and one started by hand is connected again.
@@ -21,7 +25,7 @@ import logging
 import time
 from typing import Any
 
-from nest import docker, system
+from nest import docker, napcat, system
 from nest.api.routes_system_admin import (
     NAPCAT_PAGE,
     QR_FRESH,
@@ -36,6 +40,8 @@ CHECK_SECONDS = 60
 # The console asks for the code every 3 seconds while it shows it; a container asked about within this long is
 # being scanned (or about to be).
 WANTED_SECONDS = 180
+# A container restarted to try its saved login is not restarted for that again within this long.
+TRY_AGAIN = 1800
 
 
 class QRGuard:
@@ -43,6 +49,7 @@ class QRGuard:
         self._state = state
         self._wanted: dict[str, float] = {}  # container -> when the console last asked for its code
         self._waiting: set[str] = set()  # waiting for a scan at the last check
+        self._tried: dict[str, float] = {}  # container -> when it was restarted to try its saved login
         self._task: asyncio.Task[None] | None = None
 
     def want(self, container: str) -> None:
@@ -85,7 +92,18 @@ class QRGuard:
             try:
                 box = await asyncio.to_thread(docker.container, name)
                 await sync_connection(state, box)
-                if not await self._waits_for_scan(name, box, connected):
+                waits = await self._waits_for_scan(name, box, connected)
+                if waits and box.account:
+                    state.hub.clear_deaf(f"qq:{box.account}")  # logged out: the next login starts afresh
+                if not (waits and self._is_wanted(name)) and await self._try_saved(name, box, connected):
+                    log.warning(
+                        "%s 的 QQ 断线后没有自己登回来：已重启容器 %s，用保存的登录再试一次",
+                        names.get(box.account) or box.account,
+                        name,
+                    )
+                    self._waiting.discard(name)
+                    continue
+                if not waits:
                     self._waiting.discard(name)
                     continue
                 if name not in self._waiting or self._is_wanted(name):
@@ -110,6 +128,22 @@ class QRGuard:
         if stopped:
             state.broadcaster.publish("system", {"change": "qq_waiting_stopped"})
         return stopped
+
+    async def _try_saved(self, name: str, box: docker.Container, connected: set[str]) -> bool:
+        """Restart a container whose NapCat did not try the saved login after losing its connection."""
+        if not box.running or not box.account or box.account in connected:
+            return False
+        if NAPCAT_PAGE not in dict(box.ports):
+            return False
+        tried = self._tried.get(name)
+        if tried is not None and time.monotonic() - tried < TRY_AGAIN:
+            return False
+        if not napcat.saved_login_untried(await asyncio.to_thread(docker.login_log, name)):
+            return False
+        self._tried[name] = time.monotonic()
+        async with self._state.process_lock:
+            await asyncio.to_thread(docker.act, name, "restart")
+        return True
 
     async def _waits_for_scan(self, name: str, box: docker.Container, connected: set[str]) -> bool:
         if not box.running or NAPCAT_PAGE not in dict(box.ports):

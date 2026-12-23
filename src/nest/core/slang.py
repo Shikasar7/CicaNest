@@ -20,6 +20,7 @@ from typing import Any
 
 from nest.adapters.registry import can, place_of
 from nest.core.broadcast import Broadcaster
+from nest.core.identity import sender_ids
 from nest.llm.base import ChatMessage, ProviderError
 from nest.llm.purpose import for_purpose
 from nest.llm.runtime import ProviderRegistry, ProviderUnavailable
@@ -220,9 +221,9 @@ class SlangLearner:
             if channel is None:
                 continue
             since = self._since(features.slang_learned_until, now)
-            if await self.messages.count_from_members(channel, since=since, exclude=self.our_accounts) >= (
-                self.config.min_new
-            ):
+            if await self.messages.count_from_members(
+                channel, since=since, exclude=sender_ids(self.our_accounts, key)
+            ) >= (self.config.min_new):
                 due.append(key)
         return due
 
@@ -246,7 +247,7 @@ class SlangLearner:
         rows = await self.messages.from_members(
             channel,
             since=self._since(features.slang_learned_until, started),
-            exclude=self.our_accounts,
+            exclude=sender_ids(self.our_accounts, group_key),
             limit=self.config.max_messages,
         )
         said = [(row, " ".join(typed(row).split())[:LINE_MAX]) for row in rows]

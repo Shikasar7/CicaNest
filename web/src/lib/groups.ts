@@ -23,3 +23,19 @@ export function groupLine(group: DeskGroup): string {
   const said = last.sticker ? '[表情]' : last.text.replace(/\s+/g, ' ').trim() || '[消息]'
   return `${last.sender_name}：${said}`
 }
+
+type Speaker = { sender_id: string; from_self: boolean }
+
+/** Desk groups have a single human. Unknown/retired companions aren't the user. */
+export function isGroupUser(message: Speaker): boolean {
+  return !message.from_self && message.sender_id === 'desk'
+}
+
+/** New copies carry a full bot ID. For older rows never pick a same-number member at random. */
+export function groupSpeaker(group: DeskGroup, message: Speaker): GroupMember | undefined {
+  if (isGroupUser(message)) return undefined
+  if (message.from_self) return group.members.find((m) => m.channel_id === group.view)
+  if (message.sender_id.includes(':')) return group.members.find((m) => m.bot_id === message.sender_id)
+  const matches = group.members.filter((m) => m.bot_id.slice(m.bot_id.indexOf(':') + 1) === message.sender_id)
+  return matches.length === 1 ? matches[0] : undefined
+}

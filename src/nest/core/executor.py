@@ -88,6 +88,7 @@ class ExecutorHub:
         self._steps: dict[str, Step] = {}
         self._wake = asyncio.Event()
         self._came = asyncio.Event()  # set each time the PC comes online
+        self._closing = False  # nest is stopping: no ask of the PC is held any more
 
     @property
     def online(self) -> bool:
@@ -151,7 +152,7 @@ class ExecutorHub:
             for step in self._steps.values():
                 step.delivered = False
         ready = [s for s in self._steps.values() if not s.delivered]
-        if not ready:
+        if not ready and not self._closing:
             self._wake.clear()
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(self._wake.wait(), wait)
@@ -161,6 +162,12 @@ class ExecutorHub:
         for step in ready:
             step.delivered = True
         return [s.view() for s in ready]
+
+    def close(self) -> None:
+        """nest is stopping: the PC's ask held open now is answered at once (with what is ready), and so is
+        every later one. A held ask would otherwise keep the server from stopping until it is cut off."""
+        self._closing = True
+        self._wake.set()
 
     def report(
         self, device: str, folders: list[dict[str, Any]], *, key: str = "", allow_all: bool = False

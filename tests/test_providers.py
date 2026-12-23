@@ -12,6 +12,7 @@ import pytest
 from nest.llm.anthropic import THINKING_ROOM, Anthropic, search_tools
 from nest.llm.base import ChatMessage, Completion, ProviderError
 from nest.llm.codex import INSTRUCTIONS, Codex, parse_sse
+from nest.llm.codex import THINKING_ROOM as CODEX_ROOM
 from nest.llm.models_list import list_models
 from nest.llm.openai_chat import OpenAIChat
 from nest.llm.openai_responses import OpenAIResponses, output_text
@@ -565,6 +566,85 @@ async def test_codex_says_so_when_no_picture_comes_back(tmp_path: Path) -> None:
 
 def test_a_codex_prompt_without_a_system_message_is_not_held_to_one_sentence() -> None:
     assert "一句" not in INSTRUCTIONS  # 表情 descriptions are JSON, 截图读字 many lines
+
+
+def codex_login(tmp_path: Path) -> Path:
+    auth = tmp_path / "auth.json"
+    auth.write_text(json.dumps({"tokens": {"access_token": "old", "refresh_token": "r", "account_id": "a"}}))
+    return auth
+
+
+async def test_codex_lists_the_models_its_login_may_use_and_refreshes_an_expired_one(tmp_path: Path) -> None:
+    auth = codex_login(tmp_path)
+    asked: list[tuple[str, str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "auth.openai.com":
+            return httpx.Response(200, json={"access_token": "new", "refresh_token": "r2"})
+        token = request.headers["authorization"]
+        asked.append((request.method, request.url.path, token))
+        # Required by their side, and models newer than this version are left out.
+        assert int(request.url.params["client_version"].split(".")[0]) >= 99
+        assert request.headers["chatgpt-account-id"] == "a"
+        if token == "Bearer old":
+            return httpx.Response(401, text="expired")
+        models = [
+            {"slug": "gpt-9-new", "visibility": "list"},
+            {"slug": "gpt-hidden", "visibility": "hide"},
+            {"slug": "gpt-1-old", "visibility": "list"},
+            {"no": "slug"},
+        ]
+        return httpx.Response(200, json={"models": models})
+
+    url = "https://chatgpt.com/backend-api/codex"
+    names = await list_models("codex", url, auth_file=str(auth), transport=mock(handler))
+    assert names == ["gpt-9-new", "gpt-1-old"]  # their order, newest first
+    path = "/backend-api/codex/models"
+    assert asked == [("GET", path, "Bearer old"), ("GET", path, "Bearer new")]
+    assert json.loads(auth.read_text())["tokens"]["refresh_token"] == "r2"
+
+
+async def test_a_codex_model_list_that_cannot_be_had_says_why_without_the_token(tmp_path: Path) -> None:
+    url = "https://chatgpt.com/backend-api/codex"
+    with pytest.raises(ProviderError, match="读不到 Codex 登录信息"):
+        await list_models("codex", url, auth_file=str(tmp_path / "missing.json"))
+    auth = codex_login(tmp_path)
+    for answer, said in (
+        (httpx.Response(429, text="limit for old"), "429"),
+        (httpx.Response(200, text="<html>"), "不是 JSON"),
+        (httpx.Response(200, json={"models": None}), "没有模型列表"),
+    ):
+        with pytest.raises(ProviderError, match=said) as failure:
+            await list_models("codex", url, auth_file=str(auth), transport=mock(lambda _, a=answer: a))
+        assert "Bearer" not in str(failure.value) and "for old" not in str(failure.value)
+
+
+@pytest.mark.parametrize("effort", [None, "low", "medium", "high"])
+async def test_codex_thinks_as_hard_as_chosen_and_leaves_room_for_it(
+    tmp_path: Path, effort: str | None
+) -> None:
+    bodies: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, text='data: {"type":"response.output_text.done","text":"在"}\n')
+
+    options = {"auth_file": str(codex_login(tmp_path))} | ({"effort": effort} if effort else {})
+    config = ProviderConfig("codex", "codex", "https://chatgpt.com/backend-api/codex", "gpt", "", options)
+    provider = build_provider(config, SecretStore(tmp_path / ".env"))
+    assert isinstance(provider, Codex)
+    await provider._http.aclose()
+    provider._http = httpx.AsyncClient(transport=mock(handler))
+    await provider.complete(PROMPT, max_tokens=200)
+    await provider.converse(PROMPT, tools=(), max_tokens=200)
+    for body in bodies:
+        if effort is None:  # OpenAI's own default, asked for as before
+            assert "reasoning" not in body and body["max_output_tokens"] == 200
+        else:
+            assert body["reasoning"] == {"effort": effort}
+            assert body["max_output_tokens"] == 200 + CODEX_ROOM[effort]
+    assert len(bodies) == 2
+    await provider.aclose()
 
 
 async def test_a_plugins_kind_of_model_lists_its_models_its_own_way_or_googles() -> None:

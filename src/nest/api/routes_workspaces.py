@@ -60,7 +60,7 @@ def _access(request: Request, bot_id: str) -> dict[str, Any]:
     `windows` the 电脑上做事 plugin is on for her and `pc` a PC is connected for it."""
     brain = request.app.state.brain
     bot = brain.bots[bot_id]
-    runtime = brain._model(bot)
+    runtime = brain.models.select(bot)
     tools = getattr(brain, "tools", None)
     executor = getattr(request.app.state, "executor", None)
     allowed = (lambda name: tools.allowed(bot, name)) if tools is not None else (lambda name: False)

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 
 import type { Message } from '@/lib/api'
-import type { DeskGroup } from '@/lib/groups'
+import { isGroupUser, type DeskGroup } from '@/lib/groups'
 import type { LifeView } from '@/lib/life'
 import { useSubscribe } from '@/lib/live'
 import { DOT, HOME, botKey, changeUnread, groupKey, heard, read, unreadLabel } from '@/lib/unread'
@@ -30,7 +30,6 @@ export function UnreadBadge({ count, muted = false, className }: { count: number
   )
 }
 
-const selfId = (botId: string) => botId.slice(botId.indexOf(':') + 1)
 const nowSec = () => Math.floor(Date.now() / 1000)
 /** You can see this page: shown and in front (not only open in a tab behind another). */
 const attentiveNow = () => document.visibilityState === 'visible' && document.hasFocus()
@@ -51,7 +50,7 @@ function useAttentive() {
   return attentive
 }
 
-type Place = { key: string; members: ReadonlySet<string> | null }
+type Place = { key: string; group: boolean }
 
 /** Counts what comes where you are not looking (`looking`: the key of the chat, group or 小窝 on screen, null for
  * the list). `latests`: key -> when her newest words there were said (unix seconds), so looking there clears
@@ -74,9 +73,9 @@ export function useUnreadCounting({
   const places = useRef(new Map<number, Place>())
   useEffect(() => {
     const map = new Map<number, Place>()
-    for (const bot of bots ?? []) if (bot.channel_id !== null) map.set(bot.channel_id, { key: botKey(bot.bot_id), members: null })
+    for (const bot of bots ?? []) if (bot.channel_id !== null) map.set(bot.channel_id, { key: botKey(bot.bot_id), group: false })
     for (const group of groups ?? []) {
-      if (group.view !== null) map.set(group.view, { key: groupKey(group.id), members: new Set(group.members.map((m) => selfId(m.bot_id))) })
+      if (group.view !== null) map.set(group.view, { key: groupKey(group.id), group: true })
     }
     places.current = map
   }, [bots, groups])
@@ -99,7 +98,7 @@ export function useUnreadCounting({
         const m: Message = item.message
         const place = places.current.get(m.channel_id)
         if (!place || m.recalled_at) return
-        const theirs = m.from_self || Boolean(place.members?.has(m.sender_id))
+        const theirs = place.group ? !isGroupUser(m) : m.from_self
         // Yours (said here, or on her platform): you have seen that chat, then.
         if (!theirs || (lookingNow.current === place.key && attentiveNow())) {
           changeUnread((s) => read(s, place.key, Math.max(nowSec(), m.sent_at)))

@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
+from types import SimpleNamespace
 from typing import Any
 
-from nest.core.events import ChannelRef, MessageEvent, Segment
+import pytest
+
+from nest.core.brain import Policy
+from nest.core.events import ChannelRef, MessageEvent, RecallEvent, Segment
+from nest.llm.base import ProviderError
 from tests.helpers import eventually
 from tests.test_bot_settings_api import WHALE, World, world  # noqa: F401 (fixture)
 from tests.test_desk import PERSON, private_chat, rows
@@ -17,7 +23,7 @@ def asked(w: World) -> str:
     return "\n".join(m.content for m in model(w).requests[-1])
 
 
-async def group_message(w: World, n: int, text: str) -> list[dict[str, Any]]:
+async def group_message(w: World, n: int, text: str, *, backfilled: bool = False) -> list[dict[str, Any]]:
     """Something said in group 42, which the whale and the pony both see: their copies."""
     for uin in ("10001", "10002"):
         await w.state.store.save(
@@ -29,6 +35,7 @@ async def group_message(w: World, n: int, text: str) -> list[dict[str, Any]]:
                 (Segment("text", {"text": text}), Segment("face", {"id": "1"})),
                 f"{text}[表情]",
                 1000.0 + n,
+                backfilled=backfilled,
             )
         )
     return [
@@ -145,8 +152,27 @@ async def test_a_new_topic_before_anything_is_said_starts_with_what_comes_next(w
     later = await world.state.store.by_external_id(world.channels["pony@42"], "g9")
     await world.state.store.start_topic(later["id"], [channel])
     assert await world.state.store.heard(channel) == []
-    await group_message(world, 10, "再后来")
+    # Fetched later from the platform's history, stamped before the boundary at 2000: the old topic.
+    await group_message(world, 10, "补收的旧事", backfilled=True)
+    assert await world.state.store.heard(channel) == []
+    # Received live after the boundary, stamped early by another clock: it still comes next.
+    await group_message(world, 11, "再后来")
     assert [r["text"] for r in await eventually(lambda: world.state.store.heard(channel))] == ["再后来[表情]"]
+
+
+async def test_her_reply_stamped_by_a_slower_clock_stays_in_the_new_topic(world: World) -> None:  # noqa: F811
+    """The topic starts at a platform-stamped line; she answers by this machine's clock, 2 s behind."""
+    store = world.state.store
+    whale = ChannelRef("qq", "10001", "group", "42")
+    channel = world.channels["whale@42"]
+    asked_row = await store.save(MessageEvent(whale, "q1", "7", "小明", (), "换个话题", 1000.0))
+    assert asked_row is not None
+    await store.start_topic(asked_row["id"], [channel])
+    await store.save(MessageEvent(whale, "a1", "10001", "阿鲸", (), "好呀", 998.0, from_self=True))
+    assert {r["text"] for r in await store.heard(channel)} == {"换个话题", "好呀"}
+    # Fetched history with the same early stamp is still the old topic.
+    await store.save(MessageEvent(whale, "o1", "7", "小明", (), "以前的", 998.5, backfilled=True))
+    assert {r["text"] for r in await store.heard(channel)} == {"换个话题", "好呀"}
 
 
 async def test_the_chat_window_starts_a_new_topic_in_its_own_chat(world: World) -> None:  # noqa: F811
@@ -168,3 +194,157 @@ async def test_the_chat_window_starts_a_new_topic_in_its_own_chat(world: World) 
     assert (await world.http.get("/api/channels/99999/context")).status_code == 404
     cleared = await world.http.put(f"/api/channels/{chat}/topic", json={"message_id": None})
     assert cleared.json()["topic_from"] is None
+
+
+async def test_model_history_and_learning_respect_topic_but_user_can_search(world: World) -> None:  # noqa: F811
+    store = world.state.store
+    old, _ = await group_message(world, 1, "旧句 https://example.org")
+    new, _ = await group_message(world, 2, "新句")
+    hidden, _ = await group_message(world, 3, "隐藏")
+    channel = old["channel_id"]
+    await store.start_topic(new["id"], [channel])
+    await store.set_hidden(hidden["id"], True)
+    assert await store.find(channel, ["旧句"])
+    assert not await store.search(channel, words=["旧句"], links=True, before=new["id"])
+    assert await store.count_from_members(channel, since=0, exclude=set()) == 1
+    assert await store.from_members(channel, since=0, exclude=set(), limit=5) == [new]
+    assert [r["text"] for r in await world.state.keepsake_drafts._rows(channel, 0)] == [new["text"]]
+
+
+async def test_collecting_refreshes_edits_and_skips_a_hidden_batch(world: World) -> None:  # noqa: F811
+    from unittest.mock import patch
+
+    chat = await private_chat(world)
+    brain = world.state.brain
+    # Hold collection until the edit is committed, independently of machine speed.
+    for change in ({"hidden": True}, {"text": "替换后的字"}):
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def collect(state: Any, started=started, release=release) -> None:
+            started.set()
+            await release.wait()
+
+        with patch.object(brain, "_collect", collect):
+            await say(world, "等待中的原句")
+            await asyncio.wait_for(started.wait(), 3)
+            mine = (await rows(world, chat))[-1]
+            resp = await world.http.patch(f"/api/messages/{mine['id']}", json=change)
+            assert resp.status_code == 200
+            release.set()
+            await eventually(lambda: not brain.busy(WHALE, chat))
+        if "hidden" in change:
+            assert not model(world).requests
+        else:
+            assert "替换后的字" in asked(world) and "等待中的原句" not in asked(world)
+
+
+async def test_retry_does_not_reveal_or_retract_an_excluded_turn(world: World) -> None:  # noqa: F811
+    chat = await private_chat(world)
+    await say(world, "只在记录里")
+    await talked(world, chat, 1)
+    mine, hers = await rows(world, chat)
+    retry = f"/api/desk/{WHALE}/messages/{hers['id']}/retry"
+    for row in (mine, hers):
+        await world.state.store.set_hidden(row["id"], True)
+        assert (await world.http.post(retry)).status_code == 409
+        assert not (await rows(world, chat))[-1]["recalled_at"]
+        await world.state.store.set_hidden(row["id"], False)
+    assert len(model(world).requests) == 1
+
+
+async def test_missing_copy_uses_source_boundary_even_in_an_empty_channel(world: World) -> None:  # noqa: F811
+    store = world.state.store
+    ref = ChannelRef("qq", "10001", "group", "42")
+    channel = await store.channel_id(ref)
+    anchor = await store.save(
+        MessageEvent(ChannelRef("qq", "10002", "group", "42"), "a", "7", "Demo", (), "a", 300)
+    )
+    await store.start_topic(anchor["id"], [channel])
+    for stamp in (400, 150, 350, 300):
+        await store.save(MessageEvent(ref, str(stamp), "7", "Demo", (), "line", stamp, backfilled=True))
+    assert [r["sent_at"] for r in await store.heard(channel)] == [300, 350, 400]
+    view = (await world.http.get(f"/api/channels/{channel}/context")).json()
+    assert view["topic_at"] == 300 and view["window_at"] == 300
+    for stale in (anchor["id"], 999999):
+        assert (await world.http.get(f"/api/channels/{channel}/messages?before={stale}")).status_code == 409
+
+
+@pytest.mark.parametrize(
+    "change", ["topic", "reset", "manual", "clear", "hide", "edit", "recall", "purge", "competing"]
+)
+async def test_slow_summary_does_not_undo_a_change(
+    world: World,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    change: str,
+) -> None:
+    chat = await private_chat(world)
+    store, brain = world.state.store, world.state.brain
+    bot = world.bot(WHALE)
+    ref = bot.channels[chat].channel
+    old = await store.save(MessageEvent(ref, "old", PERSON, "Demo", (), "old", 100))
+    new = await store.save(MessageEvent(ref, "new", PERSON, "Demo", (), "new", 200))
+    monkeypatch.setattr(brain, "policy", Policy(context_messages=1, memory_batch=1))
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def slow(*args: Any, **kwargs: Any) -> tuple[SimpleNamespace, int, None]:
+        started.set()
+        await release.wait()
+        return SimpleNamespace(text="stale"), 0, None
+
+    monkeypatch.setattr(brain.models, "complete", slow)
+    task = asyncio.create_task(brain._remember(bot, bot.channels[chat]))
+    expected = ("", 0)
+    try:
+        await asyncio.wait_for(started.wait(), 3)
+        async with asyncio.timeout(3):
+            if change in ("topic", "reset"):
+                await store.start_topic(new["id"], [chat])
+                if change == "reset":
+                    await store.start_topic(None, [chat])
+            elif change in ("manual", "clear"):
+                text = "my note" if change == "manual" else ""
+                result = await world.http.put(f"/api/groups/{PLACE}/note", json={"note": text})
+                assert result.status_code == 200
+                expected = (text, 0)
+            elif change == "hide":
+                await store.set_hidden(old["id"], True)
+            elif change == "edit":
+                await store.edit(old["id"], "corrected")
+            elif change == "recall":
+                await store.recall(RecallEvent(ref, "old", 400))
+            elif change == "purge":
+                await store.purge(new["received_at"] + 10)
+            else:
+                expected = ("newer", old["id"])
+                await store.remember(chat, *expected)
+    finally:
+        release.set()
+        await asyncio.wait_for(task, 3)
+    assert await store.memory(chat) == expected
+    assert chat not in brain._remembering
+
+
+async def test_note_consumes_only_a_prefix_outside_the_time_window(
+    world: World,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    chat = await private_chat(world)
+    store, brain = world.state.store, world.state.brain
+    bot = world.bot(WHALE)
+    ref = bot.channels[chat].channel
+    monkeypatch.setattr(brain, "policy", Policy(context_messages=2, memory_batch=1))
+    for stamp in (300, 100, 200):
+        await store.save(MessageEvent(ref, str(stamp), PERSON, "Demo", (), str(stamp), stamp))
+    # The very first id is still in the window: do not summarize it or skip over it.
+    model(world).queue(ProviderError("offline", retryable=False), "summary")
+    await brain._remember(bot, bot.channels[chat])
+    assert not model(world).requests
+    for stamp in (400, 500):
+        await store.save(MessageEvent(ref, str(stamp), PERSON, "Demo", (), str(stamp), stamp))
+    await brain._remember(bot, bot.channels[chat])
+    assert await store.memory(chat) == ("", 0)
+    assert chat not in brain._remembering
+    await brain._remember(bot, bot.channels[chat])
+    last = await store.by_external_id(chat, "200")
+    assert await store.memory(chat) == ("summary", last["id"])
+    assert asked(world).index("100") < asked(world).index("200") < asked(world).index("300")

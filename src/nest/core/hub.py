@@ -5,7 +5,8 @@ one event is logged without affecting the next.
 
 An account whose QQ container is stopped (on the 系统 page, by nest.qr_guard, or by hand) is held: its
 connection ends and is not retried, and it shows as stopped, until the container runs again. One that is
-connected but gets no messages (nest.core.deaf) shows as deaf until a message reaches it.
+connected but gets no messages (nest.core.deaf) shows as deaf until a message reaches it or its QQ logs in
+again.
 """
 
 from __future__ import annotations
@@ -43,6 +44,8 @@ log = logging.getLogger(__name__)
 
 AdapterFactory = Callable[[Account, SecretStore, StatusSink, BackfillSource], Adapter]
 DAY = 86400.0
+DRAIN_SECONDS = 5.0  # for what the adapters had already received to reach storage
+LAST_DRAIN_SECONDS = 1.0  # for what finishing tasks said after that
 CONTAINER_STOPPED = "QQ 容器已停止，没有在连：在「平台接入」页启动它，或点「扫码登录」"
 
 
@@ -150,6 +153,12 @@ class Hub:
             await self._connect(account)
         return True
 
+    def retry_now(self, account_id: str) -> None:
+        """Its QQ has just logged in: connect now, not when the wait after the last failure is over."""
+        adapter = self.adapters.get(account_id)
+        if adapter is not None and adapter.status().state == "reconnecting" and hasattr(adapter, "retry_now"):
+            adapter.retry_now()
+
     def _held(self, account_id: str) -> AdapterStatus:
         return AdapterStatus("stopped", self.held[account_id])
 
@@ -163,13 +172,43 @@ class Hub:
         self.deaf.pop(account_id, None)
 
     async def stop(self) -> None:
-        for adapter in self.adapters.values():
+        """Both halves at once. The app runs them apart, stopping the brain and the tasks in between."""
+        try:
+            await self.disconnect()
+        finally:
+            await self.finish()
+
+    async def disconnect(self) -> None:
+        """End every connection and store what had already arrived. The dispatcher goes on, so what a task
+        finishing during the shutdown says in its chat is stored too."""
+        # One adapter failing to stop must not strand the other connections or what is in the queue.
+        async with contextlib.AsyncExitStack() as shutdown:
+            shutdown.push_async_callback(self._drain, DRAIN_SECONDS)
+            for account_id, adapter in reversed(self.adapters.items()):
+                shutdown.push_async_callback(self._stop_adapter, account_id, adapter)
+
+    async def finish(self) -> None:
+        """Store what was said since, then end the dispatcher. Nothing may emit after this."""
+        try:
+            await self._drain(LAST_DRAIN_SECONDS)
+        finally:
+            tasks = list(self._tasks)
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def _stop_adapter(self, account_id: str, adapter: Adapter) -> None:
+        try:
             await adapter.stop()
-        with contextlib.suppress(TimeoutError):
-            await asyncio.wait_for(self._queue.join(), 5)  # let already-received events reach storage
-        for task in list(self._tasks):
-            task.cancel()
-        await asyncio.gather(*self._tasks, return_exceptions=True)
+        except Exception:
+            log.exception("断开 %s 的连接时出错", account_id)
+            raise
+
+    async def _drain(self, seconds: float) -> None:
+        try:
+            await asyncio.wait_for(self._queue.join(), seconds)
+        except TimeoutError:
+            log.warning("停止时等了 %g 秒，还有 %d 条消息没来得及保存", seconds, self._queue.qsize())
 
     def mark_deaf(self, account_id: str, detail: str, since: float) -> None:
         self.deaf[account_id] = AdapterStatus("deaf", detail, since)

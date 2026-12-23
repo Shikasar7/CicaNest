@@ -3,7 +3,8 @@
 const assert = require('node:assert/strict')
 const test = require('node:test')
 
-const { editMenu } = require('../src/edit-menu')
+const withoutElectron = require('./without-electron')
+const { editMenu } = withoutElectron(() => require('../src/edit-menu'))
 
 const labels = (items) => items.map((item) => (item.type === 'separator' ? '—' : item.label))
 

@@ -163,7 +163,27 @@ function ProfileEditor({ person, onClose }: { person: LifePerson; onClose: () =>
         <Switch checked={profile.home} onCheckedChange={(home) => setProfile({ ...profile, home })} />
         住在小窝里
       </label>
-      {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+      {profile.home ? (
+        <label className="block space-y-1 text-xs text-muted-foreground">
+          每天最多主动找你几次（0 是不主动找你，不填就照设置里给大家定的）
+          <input
+            type="number"
+            min={0}
+            max={20}
+            inputMode="numeric"
+            placeholder="照大家的"
+            value={profile.outreach ?? ''}
+            onChange={(e) => {
+              const n = e.target.value === '' ? null : Math.max(0, Math.min(20, Math.round(Number(e.target.value))))
+              setProfile({ ...profile, outreach: Number.isNaN(n) ? null : n })
+            }}
+            className={field}
+          />
+        </label>
+      ) : (
+        <p className="text-xs text-muted-foreground">搬出小窝后，她不排日程，也不会主动找你、不在桌面群里起话头；你找她照常回。</p>
+      )}
+      {error &&<p role="alert" className="text-xs text-destructive">{error}</p>}
       <div className="flex gap-2">
         <button
           type="button"
@@ -219,7 +239,7 @@ export function Home({ onClose, onOpenChat }: { onClose: () => void; onOpenChat:
           <div className="flex rounded-full border p-0.5 text-xs">
             {(
               [
-                ['lines', '线稿'],
+                ['lines', '全屋'],
                 ['3d', '3D（试）'],
               ] as const
             ).map(([key, name]) => (
@@ -309,7 +329,7 @@ export function Home({ onClose, onOpenChat }: { onClose: () => void; onOpenChat:
             {view === '3d' ? (
               <div className="flex h-[min(46rem,calc(100dvh-9.5rem))]">
                 <Suspense fallback={<LoaderCircle className="m-auto size-6 animate-spin text-muted-foreground" />}>
-                  <Dorm3D residents={residents} light={light} onPick={setPicked} />
+                  <Dorm3D residents={residents} light={light} picked={picked} onPick={setPicked} />
                 </Suspense>
               </div>
             ) : (

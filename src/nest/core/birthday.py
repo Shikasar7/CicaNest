@@ -29,6 +29,7 @@ from typing import Any
 
 from nest.adapters.registry import can
 from nest.core.events import Member
+from nest.core.identity import sender_ids
 from nest.core.welcome import spoken
 from nest.llm.base import ChatMessage
 from nest.storage.birthdays import BirthdayStore
@@ -161,7 +162,7 @@ class BirthdayKeeper:
             except Exception as exc:
                 log.info("生日祝福：拿不到群 %s 的成员（%s），下次再看", key, exc)
                 continue
-            ours = self.brain.our_accounts
+            ours = sender_ids(self.brain.our_accounts, asker[1].channel)
             people = [m for m in members if m.user_id not in ours and not m.robot]
             platform = asker[1].channel.platform
             lookups = await self._refresh(adapter, platform, people, lookups)

@@ -109,3 +109,32 @@ async def test_account_upsert_keeps_one_row(store: MessageStore) -> None:
     )
     [account] = await list_accounts(store.db)
     assert account.name == "改名了" and account.http_url == "http://y" and account.enabled
+
+
+async def test_history_pages_follow_send_time_not_insertion_order(store: MessageStore) -> None:
+    for idx, stamp in enumerate((100, 200, 300, 150, 200)):
+        await store.save(message(str(idx), at=stamp, backfilled=idx >= 3))
+    channel = await store.channel_id(GROUP)
+    for read in (store.recent, store.heard):
+        top = await read(channel, limit=2)
+        middle = await read(channel, limit=2, before=top[0]["id"])
+        start = await read(channel, limit=2, before=middle[0]["id"])
+        assert [r["external_id"] for r in start + middle + top] == ["0", "3", "1", "4", "2"]
+    assert [r["external_id"] for r in await store.after(channel, 0)] == ["0", "1", "2", "3", "4"]
+
+
+async def test_topic_survives_backfill_and_purge_of_anchor(store: MessageStore) -> None:
+    await store.save(message("earlier", at=300))
+    anchor = await store.save(message("anchor", at=300))
+    assert anchor
+    channel = anchor["channel_id"]
+    await store.start_topic(anchor["id"], [channel])
+    await store.save(message("later", at=300))
+    await store.save(message("old", at=150, backfilled=True))
+    assert [r["external_id"] for r in await store.heard(channel)] == ["anchor", "later"]
+    await store.purge(anchor["received_at"] + 10)
+    await store.save(message("old2", at=150, backfilled=True))
+    await store.save(message("new", at=301))
+    assert [r["external_id"] for r in await store.heard(channel)] == ["new"]
+    await store.start_topic(None, [channel])
+    assert len(await store.heard(channel)) == 2

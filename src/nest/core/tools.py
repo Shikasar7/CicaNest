@@ -591,7 +591,7 @@ class CompanionTools:
 
     async def available(self, bot: BotConfig, channel: BotChannel) -> bool:
         """Tools in this chat: her chat with the user, on a model that can call them."""
-        runtime = self.brain._model(bot)
+        runtime = self.brain.models.select(bot)
         if runtime is None or not runtime.can_use_tools:
             return False
         keeper = self.brain.reminders or self.brain.keepsakes
@@ -643,7 +643,7 @@ class CompanionTools:
 
     async def missing(self, bot: BotConfig, channel: BotChannel) -> str:
         """In her chat with the user on a model that calls no tools: NO_TOOLS (else "")."""
-        runtime = self.brain._model(bot)
+        runtime = self.brain.models.select(bot)
         if runtime is None or runtime.can_use_tools:
             return ""
         keeper = self.brain.reminders or self.brain.keepsakes

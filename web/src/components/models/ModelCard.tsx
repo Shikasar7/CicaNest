@@ -57,6 +57,7 @@ function OptionRows({ provider }: { provider: ProviderView }) {
   const { options } = provider
   const proxy = typeof options.proxy === 'string' ? options.proxy : ''
   const extra = options.extra_body
+  const effort = effortOf(options.effort, provider.kind)
   return (
     <>
       <Row label="代理">{proxy || <span className="text-muted-foreground">不用代理</span>}</Row>
@@ -83,7 +84,9 @@ function OptionRows({ provider }: { provider: ProviderView }) {
         <Row label="密钥请求头">{options.auth_header === 'bearer' ? 'Authorization: Bearer' : 'x-api-key'}</Row>
       )}
       {(KIND_OPTIONS[provider.kind]?.includes('effort') ?? false) && (
-        <Row label="思考档">{EFFORT_LABEL[effortOf(options.effort)]}</Row>
+        <Row label="思考档">
+          {effort ? EFFORT_LABEL[effort] : <span className="text-muted-foreground">模型默认</span>}
+        </Row>
       )}
       {provider.kind === 'anthropic' && <Row label="联网搜索">{options.web_search === true ? '开' : '关'}</Row>}
       {provider.kind === 'openai_chat' && <Row label="工具调用">{options.tools === true ? '开' : '关'}</Row>}

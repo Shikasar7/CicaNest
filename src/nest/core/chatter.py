@@ -152,11 +152,11 @@ class ChatterKeeper:
         recent = RECENT.format(said="；".join(mine)) if mine else ""
         parts.append(ASK.format(now=now_label(now), recent=recent))
         messages = [
-            ChatMessage("system", self.brain._persona(bot, chat) or f"你是{bot.name}。"),
+            ChatMessage("system", self.brain.persona(bot, chat) or f"你是{bot.name}。"),
             ChatMessage("user", "\n\n".join(parts)),
         ]
         try:
-            completion, _, _ = await self.brain._complete(bot, messages, max_tokens=MAX_TOKENS)
+            completion, _, _ = await self.brain.models.complete(bot, messages, max_tokens=MAX_TOKENS)
         except (ProviderUnavailable, ProviderError) as exc:
             log.info("%s 想主动说话，模型没回（%s）", bot.name, exc)
             return ""

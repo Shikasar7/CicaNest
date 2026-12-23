@@ -18,6 +18,7 @@ from typing import Any
 from nest.adapters.registry import DESK
 from nest.storage.bots import BotConfig
 from nest.storage.db import Database
+from nest.storage.slang import DESK_GROUP
 from nest.storage.tasks import ACTIVE
 
 # Columns that hold a bot's id (an account's is the same), by name, in whatever table has them.
@@ -97,9 +98,19 @@ async def move_in(db: Database, companion: BotConfig, bot: BotConfig) -> None:
                 f"UPDATE OR REPLACE {table} SET {column} = ? WHERE {column} = ?",  # names from the schema
                 (new, old),
             )
-        await conn.execute(
-            "UPDATE messages SET sender_id = ? WHERE sender_id = ?", (bot.self_id, companion.self_id)
-        )
+        # Only her own private messages and the copies in desk groups move with her.
+        # An equal sender number on an unrelated platform is not hers.
+        for table in ("messages", "reactions"):
+            await conn.execute(
+                f"""UPDATE {table} SET sender_id = ? WHERE sender_id IN (?, ?) AND channel_id IN
+                    (SELECT id FROM channels WHERE kind = 'group' AND external_id GLOB ?)""",
+                (new, old, companion.self_id, f"{DESK_GROUP}*"),
+            )
+            await conn.execute(
+                f"""UPDATE {table} SET sender_id = ? WHERE sender_id = ? AND from_self = 1
+                    AND channel_id IN (SELECT id FROM channels WHERE kind = 'private' AND account_id = ?)""",
+                (bot.self_id, companion.self_id, new),
+            )
         await conn.execute(
             f"""UPDATE bots SET (name, aliases, provider_id, backup_provider_id, task_provider_id, voice
                                  {"" if settled else ", mode"}) =

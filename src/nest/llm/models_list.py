@@ -2,6 +2,7 @@
 
 OpenAI-compatible interfaces (and most relays) answer {"data": [{"id": …}, …]} with a Bearer key;
 Anthropic answers the same shape with an x-api-key (or Bearer, for relays) and the version header.
+A Codex subscription is asked with its login file instead of a key.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ import httpx
 from nest import plugin_code
 from nest.llm.anthropic import API_VERSION
 from nest.llm.base import ProviderError
+from nest.llm.codex import Codex
 from nest.llm.http import client, status_error, transport_error
 
 MAX_MODELS = 500
@@ -32,11 +34,27 @@ async def list_models(
     key: str = "",
     *,
     auth_header: str = "x-api-key",
+    auth_file: str = "~/.codex/auth.json",
     proxy: str | None = None,
     wait: float = 15.0,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> list[str]:
-    """Model ids, sorted. Raises ProviderError (secret-free) when the interface can't be asked."""
+    """Model ids, sorted (Codex: in its own order). Raises ProviderError (secret-free) when the interface
+    can't be asked."""
+    if kind == "codex":
+        login = Codex(
+            name="",
+            model="",
+            base_url=base_url,
+            auth_file=auth_file,
+            proxy=proxy,
+            timeout=wait,
+            transport=transport,
+        )
+        try:
+            return (await login.models())[:MAX_MODELS]
+        finally:
+            await login.aclose()
     headers: dict[str, str] = {}
     params: dict[str, Any] = {}
     added = plugin_code.MODEL_KINDS.get(kind)

@@ -4,6 +4,7 @@ the user's own hours (作息), 纪念日, and two companions starting a group of
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import json
 import time
@@ -13,7 +14,7 @@ from nest.core.events import ChannelRef
 from nest.core.groups import PREFIX
 from nest.core.initiative import Rhythm, day_of, quiet_now
 from nest.core.life import milestone_of, today_key
-from nest.llm.base import ProviderError
+from nest.llm.base import ChatMessage, ProviderError
 from nest.llm.purpose import using
 from nest.storage.slang import GroupFeatureStore, group_key_of
 from tests.test_bot_settings_api import PONY, WHALE, World, world  # noqa: F401 (fixture)
@@ -60,21 +61,57 @@ async def test_small_talk_on_a_cheaper_model(world: World) -> None:  # noqa: F81
     assert put.status_code == 200 and put.json()["values"]["chatter_provider"] == "mini"
     bot = world.bot(WHALE)
     brain = state.brain
-    assert brain._model(bot).config.id == "ark"
+    assert brain.models.select(bot).config.id == "ark"
     with using("chatter"):
-        assert brain._model(bot).config.id == "mini"
+        assert brain.models.select(bot).config.id == "mini"
     with using("life"):
-        assert brain._model(bot).config.id == "ark"  # only what it was chosen for
+        assert brain.models.select(bot).config.id == "ark"  # only what it was chosen for
     # It fails: her own answers instead.
     state.providers.get("mini").provider.queue(ProviderError("坏了", retryable=False))
     state.providers.get("ark").provider.queue("我来")
     with using("outreach"):
-        from nest.llm.base import ChatMessage
-
-        completion, _, used = await brain._complete(bot, [ChatMessage("user", "x")], max_tokens=10)
+        completion, _, used = await brain.models.complete(bot, [ChatMessage("user", "x")], max_tokens=10)
     assert completion.text == "我来" and used.config.id == "ark"
     back = await world.http.put("/api/life/settings", json={"chatter_provider": None})
     assert back.json()["values"]["chatter_provider"] is None
+
+
+async def test_switch_models_while_a_small_talk_request_is_in_flight(world, monkeypatch):  # noqa: F811
+    made = await world.http.post(
+        "/api/providers",
+        json={"id": "mini", "kind": "openai_chat", "base_url": "http://m.example/v1", "model": "mini"},
+    )
+    assert made.status_code == 201
+    assert (await world.http.put("/api/life/settings", json={"chatter_provider": "mini"})).status_code == 200
+    bot = world.bot(WHALE)
+    state = world.state
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def delayed_failure(*args, **kwargs):
+        started.set()
+        await release.wait()
+        raise ProviderError("mini failed", retryable=False)
+
+    monkeypatch.setattr(state.providers.get("mini").provider, "complete", delayed_failure)
+    async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
+        with using("chatter"):
+            request = tasks.create_task(
+                state.brain.models.complete(bot, [ChatMessage("user", "x")], max_tokens=10)
+            )
+        await started.wait()
+        reset = await world.http.put("/api/life/settings", json={"chatter_provider": None})
+        assert reset.status_code == 200
+        assert (await world.patch_bot(WHALE, {"provider_id": "grok"})).status_code == 200
+        release.set()
+
+    _, call_id, used = request.result()
+    assert used is state.providers.get("grok")
+    calls = await state.db.fetchall(
+        "SELECT id, provider_id, status FROM llm_calls WHERE bot_id = ? AND purpose = 'chatter' ORDER BY id",
+        (WHALE,),
+    )
+    assert [(r["provider_id"], r["status"]) for r in calls] == [("mini", "error"), ("grok", "ok")]
+    assert calls[-1]["id"] == call_id
 
 
 # -- 作息 -------------------------------------------------------------------------------------------------

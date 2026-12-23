@@ -22,6 +22,7 @@ import logging
 import os
 import re
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -507,13 +508,25 @@ async def _docker(name: str, action: str) -> bool:
     return True
 
 
+def _epoch(iso: str) -> float:
+    """Docker's ISO time as seconds; 0 when it gave none."""
+    try:
+        return datetime.fromisoformat(iso).timestamp()
+    except ValueError:
+        return 0.0
+
+
 async def sync_connection(state: Any, box: docker.Container) -> None:
-    """The account in a NapCat container is connected only while the container runs (Hub.hold)."""
+    """The account in a NapCat container is connected only while the container runs (Hub.hold). A container
+    that started after its account was found 假在线 has logged in again: that mark goes."""
     if not box.found or not box.account:
         return
     account_id = f"qq:{box.account}"
     if box.running:
         await state.hub.release(account_id)
+        deaf = state.hub.deaf.get(account_id)
+        if deaf is not None and _epoch(box.started_at) > deaf.since:
+            state.hub.clear_deaf(account_id)
     else:
         await state.hub.hold(account_id)
 
@@ -620,6 +633,11 @@ async def qq_login(request: Request, container: str = Query(...)) -> dict[str, A
         return view | {"detail": f"容器 {container} 没有在运行：先在上面启动它"}
     if account and account["status"]["state"] == "connected":
         return view | {"logged_in": True, "detail": f"{who} 已经登录，nest 也连上了"}
+    if account and account["status"]["state"] == "deaf":
+        return view | {
+            "detail": f"{who} 登录着，nest 也连上了，但收不到消息（假在线）。"
+            "等群里有新消息看看会不会恢复；不行就点上面的「重启」重新登录"
+        }
     try:
         found = await asyncio.to_thread(docker.login_qr, container)
     except system.ProcessError as exc:
@@ -628,6 +646,9 @@ async def qq_login(request: Request, container: str = Query(...)) -> dict[str, A
         log = await asyncio.to_thread(docker.login_log, container)
     except system.ProcessError:
         log = ""  # only an explanation: the view stands without it
+    if napcat.logged_in(log):  # the code in its file still looks fresh for a while
+        state.hub.retry_now(f"qq:{box.account}")
+        return view | {"detail": f"{who} 已经登上了，正在等 nest 连上"}
     if found is None:
         trouble = napcat.login_trouble(log)
         if trouble:

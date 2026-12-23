@@ -33,6 +33,14 @@ INSTRUCTIONS = "不要使用工具。照用户的要求回答。"
 # Answering a question: the model searches the web by itself when the facts need checking.
 SEARCH_INSTRUCTIONS = "需要查证的事实先联网搜索再回答，不要凭印象编。用中文回答，或 SKIP。"
 SEARCH_TIMEOUT = 120.0  # a few searches and page visits take 15–40 seconds
+# How hard the model thinks (option `effort`). Not set: nothing is sent and OpenAI's own default applies.
+EFFORTS = ("low", "medium", "high")
+# max_output_tokens counts the thinking too: with a level chosen, this much more is left for the thoughts
+# before the words. Without it a short reply's limit can be spent on thinking, and nothing is said.
+THINKING_ROOM = {"low": 2048, "medium": 8192, "high": 24576}
+# The model list leaves out models newer than the client that asks, so nest asks as a very new one: a real
+# version number here would hide every model that comes after it.
+LIST_VERSION = "99.0.0"
 DRAW_INSTRUCTIONS = "用 image_generation 工具画一张图，不要说别的。"
 DRAW_TIMEOUT = 180.0  # one picture takes under a minute
 
@@ -141,6 +149,7 @@ def parse_image(raw: str) -> str | None:
 
 class Codex:
     streams = True
+    sees = True  # takes pictures (nest.llm.runtime can_see)
 
     def __init__(
         self,
@@ -150,6 +159,7 @@ class Codex:
         base_url: str = DEFAULT_URL,
         auth_file: str | Path = "~/.codex/auth.json",
         instructions: str = INSTRUCTIONS,
+        effort: str | None = None,
         proxy: str | None = None,
         timeout: float = 40.0,
         transport: httpx.AsyncBaseTransport | None = None,
@@ -158,6 +168,8 @@ class Codex:
         self.name = name
         self.model = model
         self._url = base_url.rstrip("/") + "/responses"
+        self._models_url = base_url.rstrip("/") + "/models"
+        self._effort = effort if effort in EFFORTS else None
         self._auth_file = Path(auth_file).expanduser()
         self._instructions = instructions
         self._token_url = token_url
@@ -261,6 +273,42 @@ class Codex:
             break
         return "\n".join(lines)
 
+    async def models(self) -> list[str]:
+        """The models this login may use, as Codex itself offers them: in its order, newest first."""
+        _, access, account = self._tokens()
+        for attempt in range(2):
+            try:
+                response = await self._http.get(
+                    self._models_url,
+                    params={"client_version": LIST_VERSION},
+                    headers=self._headers(access, account) | {"accept": "application/json"},
+                )
+            except httpx.HTTPError as exc:
+                raise transport_error(exc) from exc
+            if response.status_code != 401 or attempt:
+                break
+            access = await self._refresh(access)
+        if response.status_code >= 400:
+            raise status_error(response, access)
+        try:
+            data = response.json()
+        except ValueError:
+            raise ProviderError("Codex 返回的不是 JSON，没能取到模型列表", retryable=False) from None
+        found = data.get("models") if isinstance(data, dict) else None
+        if not isinstance(found, list):
+            raise ProviderError("Codex 返回的内容里没有模型列表", retryable=False)
+        names = (m.get("slug") for m in found if isinstance(m, dict) and m.get("visibility") != "hide")
+        return list(dict.fromkeys(name for name in names if isinstance(name, str) and name.strip()))
+
+    def _limits(self, max_tokens: int) -> dict[str, Any]:
+        """How long the answer may be and, with a level chosen, how hard to think before it."""
+        if self._effort is None:
+            return {"max_output_tokens": max_tokens}
+        return {
+            "max_output_tokens": max_tokens + THINKING_ROOM[self._effort],
+            "reasoning": {"effort": self._effort},
+        }
+
     async def complete(
         self,
         messages: Sequence[ChatMessage],
@@ -312,7 +360,7 @@ class Codex:
             "input": conversation,
             "store": False,
             "stream": True,
-            "max_output_tokens": max_tokens,
+            **self._limits(max_tokens),
             **offered,
         }
         if ours:
@@ -401,7 +449,7 @@ class Codex:
             "input": conversation,
             "store": False,
             "stream": True,
-            "max_output_tokens": max_tokens,
+            **self._limits(max_tokens),
             "tool_choice": "none",
         }
         if tools:

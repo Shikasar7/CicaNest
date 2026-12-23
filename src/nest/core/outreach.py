@@ -32,7 +32,7 @@ import datetime as dt
 import logging
 import random
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -240,15 +240,16 @@ class OutreachKeeper:
         day = today_key(now)
         return [s for s in self._sent if today_key(s[1]) == day]
 
-    def why_not(self, who: str, now: float) -> str:
-        """Why nobody / `who` may not come now; "" when she may."""
+    def why_not(self, who: str, now: float, per_bot: int | None = None) -> str:
+        """Why nobody / `who` may not come now; "" when she may. `per_bot`: her own limit a day (生活设定),
+        None for everyone's."""
         c = self.config
         today = self._today(now)
         if len(today) >= c.daily:
             return f"今天已经主动找过 {len(today)} 次"
         if sum(1 for s in today if now - s[1] < 3600) >= c.hourly:
             return "这个小时已经主动找过了"
-        if sum(1 for s in today if s[0] == who) >= c.per_bot_daily:
+        if sum(1 for s in today if s[0] == who) >= (c.per_bot_daily if per_bot is None else per_bot):
             return "她今天已经主动找过好几次了"
         mine = [s for s in self._sent if s[0] == who]
         if mine and now - mine[-1][1] < c.gap:
@@ -271,11 +272,15 @@ class OutreachKeeper:
         sent = 0
         chosen = await chosen_chats(self.brain.repo.db)
         plan = await self.life.plan_of(today_key(now)) or {}
+        profiles = await self.life.profiles()
         candidates = list(self.brain.bots.values())
         random.shuffle(candidates)
         for bot in candidates:
             chat = chat_of(bot, chosen.get(bot.id))
-            if bot.mode != "live" or chat is None or self.why_not(bot.id, now):
+            profile = profiles.get(bot.id, {})
+            if bot.mode != "live" or chat is None or not profile.get("home", True):
+                continue  # one who moved out of the 小窝 does not come to the user herself
+            if self.why_not(bot.id, now, profile.get("outreach")):
                 continue
             rows = await self.brain.store.recent(chat.channel_id, limit=CONTEXT)
             waiting = unanswered(rows, start_of_day(now))
@@ -290,12 +295,13 @@ class OutreachKeeper:
             if reason is None:
                 continue
             kind, text, what = reason
-            if await self._say(bot, chat, rows, kind, text, what, now):
+            if await self._say(bot, chat, kind, text, what, now):
                 sent += 1
                 if self.why_not("", now).startswith(("今天", "这个小时")):
                     return sent
         if not quiet:
-            sent += await self._groups(now)
+            moved_out = {bot_id for bot_id, p in profiles.items() if not p.get("home", True)}
+            sent += await self._groups(now, moved_out)
             sent += await self._together(plan, now)
         return sent
 
@@ -383,7 +389,7 @@ class OutreachKeeper:
     async def _write(self, bot: BotConfig, persona: str, ask: str) -> str:
         messages = [ChatMessage("system", persona or f"你是{bot.name}。"), ChatMessage("user", ask)]
         try:
-            completion, _, _ = await self.brain._complete(bot, messages, max_tokens=MAX_TOKENS)
+            completion, _, _ = await self.brain.models.complete(bot, messages, max_tokens=MAX_TOKENS)
         except (ProviderUnavailable, ProviderError) as exc:
             log.info("%s 想主动找对方，模型没回（%s）", bot.name, exc)
             return ""
@@ -393,7 +399,6 @@ class OutreachKeeper:
         self,
         bot: BotConfig,
         chat: Any,
-        rows: list[dict[str, Any]],
         kind: str,
         reason: str,
         what: str,
@@ -402,11 +407,12 @@ class OutreachKeeper:
         day = today_key(now)
         life = await self.life.line(bot)
         rhythm = self.rhythm.line(now) if self.rhythm is not None and self.learns else ""
+        rows = await self.brain.store.heard(chat.channel_id, limit=CONTEXT)
         ask = ASK.format(
             reason=reason, now=clock_label(now), rhythm=rhythm, life=life, talk=self._talk(bot, rows)
         )
         self._done.add((day, bot.id, what))  # tried once: not again today, said or not
-        line = await self._write(bot, self.brain._persona(bot, chat), ask)
+        line = await self._write(bot, self.brain.persona(bot, chat), ask)
         line, invite = split_invite(line)  # 叫你一起玩: a card of 「一起玩」 may follow (nest.core.games)
         if not line and invite is not None:
             line = "一起玩吧～"
@@ -429,8 +435,9 @@ class OutreachKeeper:
         log.info("%s 主动找了对方（%s）", bot.name, kind)
         return True
 
-    async def _groups(self, now: float) -> int:
-        """A 桌面群 quiet for long: one of them starts a topic (at most `group_daily` a day per group)."""
+    async def _groups(self, now: float, moved_out: Collection[str] = ()) -> int:
+        """A 桌面群 quiet for long: one of them starts a topic (at most `group_daily` a day per group); not
+        one who moved out of the 小窝."""
         sent = 0
         for group in await self.groups.groups():
             key = f"g:{group['id']}"
@@ -446,7 +453,7 @@ class OutreachKeeper:
             members = [
                 (b, c)
                 for b, c in await self.groups.members_of(group["id"])
-                if b.mode == "live" and b.provider_id
+                if b.mode == "live" and b.provider_id and b.id not in moved_out
             ]
             if not members:
                 continue
@@ -454,9 +461,9 @@ class OutreachKeeper:
             channel = bot.channels.get(channel_id)
             if channel is None:
                 continue
-            talk = self._talk(bot, rows)
+            talk = self._talk(bot, await self.brain.store.heard(channel_id, limit=CONTEXT))
             ask = GROUP_ASK.format(life=await self.life.line(bot), talk=talk)
-            line = await self._write(bot, self.brain._persona(bot, channel), ask)
+            line = await self._write(bot, self.brain.persona(bot, channel), ask)
             if not line:
                 self._sent.append((key, now, group["view"], "group-skip"))
                 await self._save(now)
@@ -517,7 +524,7 @@ class OutreachKeeper:
             life=await self.life.line(bot),
             talk=self._talk(bot, rows),
         )
-        line = await self._write(bot, self.brain._persona(bot, channel), ask)
+        line = await self._write(bot, self.brain.persona(bot, channel), ask)
         if not line:
             await self._save(now)
             return 0

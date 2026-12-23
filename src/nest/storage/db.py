@@ -1,4 +1,4 @@
-"""SQLite access: one connection, serialized writes, numbered migrations.
+"""SQLite access: one connection, task-owned transactions, numbered migrations.
 
 Schema changes go in `migrations/NNN_name.sql` (contiguous numbers, applied in order, tracked with
 PRAGMA user_version). Never edit a migration after it has run on real data; add a new one instead.
@@ -50,7 +50,8 @@ def load_migrations() -> list[tuple[int, str, str]]:
 class Database:
     def __init__(self, conn: aiosqlite.Connection, path: Path) -> None:
         self._conn = conn
-        self._write_lock = asyncio.Lock()
+        self._lock = asyncio.Lock()
+        self._owner: asyncio.Task[Any] | None = None
         self.path = path
 
     @classmethod
@@ -70,8 +71,28 @@ class Database:
             raise
         return db
 
+    @asynccontextmanager
+    async def _access(self, *, read: bool = False) -> AsyncIterator[None]:
+        """One task at a time, including the whole transaction, not just each SQL statement.
+        The holder can use fetchone/fetchall itself (also used by compact). Never wait for
+        another task using this connection from inside a transaction.
+        """
+        task = asyncio.current_task()
+        if task is not None and task is self._owner:
+            if not read:
+                raise RuntimeError("不能在数据库操作中嵌套写事务或维护操作")
+            yield
+            return
+        async with self._lock:
+            self._owner = task
+            try:
+                yield
+            finally:
+                self._owner = None
+
     async def close(self) -> None:
-        await self._conn.close()
+        async with self._access():
+            await self._conn.close()
 
     async def schema_version(self) -> int:
         row = await self.fetchone("PRAGMA user_version")
@@ -82,7 +103,7 @@ class Database:
         current = await self.schema_version()
         if current > len(migrations):
             raise SchemaTooNew(f"数据库版本 {current} 比程序支持的 {len(migrations)} 新，请更新程序")
-        async with self._write_lock:
+        async with self._access():
             for number, name, sql in migrations[current:]:
                 try:
                     await self._conn.executescript(
@@ -106,7 +127,7 @@ class Database:
         """Give unused pages back to the disk (VACUUM) once at least `min_free` bytes are free, and empty
         the WAL. Returns how many bytes the files shrank by."""
         before = self.size()
-        async with self._write_lock:
+        async with self._access():
             page = await self.fetchone("PRAGMA page_size")
             free = await self.fetchone("PRAGMA freelist_count")
             if page is not None and free is not None and page[0] * free[0] >= min_free:
@@ -131,22 +152,37 @@ class Database:
         return False
 
     async def fetchone(self, sql: str, params: Iterable[Any] = ()) -> aiosqlite.Row | None:
-        async with self._conn.execute(sql, tuple(params)) as cursor:
+        async with self._access(read=True), self._conn.execute(sql, tuple(params)) as cursor:
             return await cursor.fetchone()
 
     async def fetchall(self, sql: str, params: Iterable[Any] = ()) -> list[aiosqlite.Row]:
-        async with self._conn.execute(sql, tuple(params)) as cursor:
+        async with self._access(read=True), self._conn.execute(sql, tuple(params)) as cursor:
             return list(await cursor.fetchall())
+
+    async def _rollback(self) -> None:
+        # The worker runs queued operations even after their waiter is cancelled. Always enqueue
+        # rollback behind BEGIN/COMMIT: checking in_transaction here could race either of them.
+        # Connection.rollback() does nothing if the transaction has already ended.
+        try:
+            await self._conn.rollback()
+        except BaseException:
+            log.exception("数据库回滚失败，关闭连接以免继续使用未清理的事务")
+            await self._conn.close()
+            raise
 
     @asynccontextmanager
     async def transaction(self) -> AsyncIterator[aiosqlite.Connection]:
-        """Serialized write transaction; commits on success, rolls back on any error."""
-        async with self._write_lock:
-            await self._conn.execute("BEGIN IMMEDIATE")
+        """Hold the connection through cleanup. A cancelled COMMIT may already have succeeded."""
+        async with self._access():
             try:
+                await self._conn.execute("BEGIN IMMEDIATE")
                 yield self._conn
+                await self._conn.commit()
             except BaseException:
-                await self._conn.execute("ROLLBACK")
+                cleanup = asyncio.create_task(self._rollback())
+                while not cleanup.done():
+                    # A second cancel must neither cancel rollback nor release the connection early.
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await asyncio.shield(cleanup)
+                cleanup.result()
                 raise
-            else:
-                await self._conn.execute("COMMIT")

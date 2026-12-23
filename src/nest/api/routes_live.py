@@ -11,7 +11,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
 from nest.api.auth import device_signed_in, require_token
-from nest.core.broadcast import CLOSED
+from nest.core.broadcast import CLOSED, RESYNC
+from nest.storage.messages import StaleCursor
 
 router = APIRouter(prefix="/api", dependencies=[Depends(require_token)])
 
@@ -42,9 +43,13 @@ async def messages(
     request: Request, channel_id: int, limit: int = Query(50, ge=1, le=200), before: int | None = None
 ) -> list[dict[str, Any]]:
     store = request.app.state.store
-    if not any(row["id"] == channel_id for row in await store.channels()):
+    if not await store.has_channel(channel_id):
         raise HTTPException(status_code=404, detail="没有这个群")
-    return await store.with_reactions(channel_id, await store.recent(channel_id, limit=limit, before=before))
+    try:
+        rows = await store.recent(channel_id, limit=limit, before=before)
+    except StaleCursor as exc:
+        raise HTTPException(status_code=409, detail="聊天记录已变化，请刷新后重试") from exc
+    return await store.with_reactions(channel_id, rows)
 
 
 @router.get("/events")
@@ -73,7 +78,7 @@ async def events(request: Request) -> StreamingResponse:
                     yield sse("ping", {})
                     continue
                 yield sse(kind, data)
-                if kind == CLOSED:
+                if kind in (CLOSED, RESYNC):
                     return
         finally:
             broadcaster.unsubscribe(queue)

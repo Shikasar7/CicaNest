@@ -10,16 +10,17 @@ import { ReactButton, ReactionChips, ReactionPicker } from '@/components/chat/Re
 import { TakeBack } from '@/components/chat/TakeBack'
 import { StickerPicker } from '@/components/chat/StickerPicker'
 import { Switch } from '@/components/ui/switch'
-import { getJson, sendJson, type Message } from '@/lib/api'
+import { sendJson, type Message } from '@/lib/api'
 import { rowsOf, timeLine } from '@/lib/chat-time'
 import { picturesOf, wordsOf } from '@/lib/desk-media'
 import { DROP_MAX, FILE_MAX, isPicture, useFileDrop } from '@/lib/file-drop'
 import { FILES_MAX, filesOf, keepFile, stageFile, type Kept, type StagedFile } from '@/lib/group-files'
-import { caughtUp } from '@/lib/catch-up'
+import type { Receipt } from '@/lib/conversation-feed'
+import { useConversationFeed } from '@/lib/use-conversation-feed'
 import { useSubscribe } from '@/lib/live'
 import { STAGED_MAX, forget, lineOf, stage, upload, type Staged } from '@/lib/staged-pictures'
 import { stickerImage, stickerOf } from '@/lib/sticker-packs'
-import type { Companion, DeskGroup, GroupMember } from '@/lib/groups'
+import { groupSpeaker, isGroupUser, type Companion, type DeskGroup, type GroupMember } from '@/lib/groups'
 import { useLongPress, YOU } from '@/lib/reactions'
 import { cn } from '@/lib/utils'
 
@@ -33,8 +34,6 @@ const LIVELINESS: [string, string][] = [
   ['occasional', '普通'],
   ['mentions', '安静'],
 ]
-// A member's messages carry her account id (the part of her bot id after the platform).
-const selfId = (botId: string) => botId.slice(botId.indexOf(':') + 1)
 
 /** The group's mark: its first members' avatars, overlapping. */
 export function GroupGlyph({ group, size = 'list' }: { group: DeskGroup; size?: 'list' | 'lg' }) {
@@ -71,7 +70,7 @@ const GroupBubble = memo(function GroupBubble({
   react,
 }: {
   message: Message
-  member: GroupMember | null
+  member: GroupMember | undefined
   first: boolean
   fresh: boolean
   /** Your newest one: 「撤回」 shows on a phone too. */
@@ -80,7 +79,7 @@ const GroupBubble = memo(function GroupBubble({
   /** 表情回应: put an emoji on a message (on) or take yours off. */
   react: (message: Message, emoji: string, on: boolean) => Promise<void>
 }) {
-  const mine = member === null
+  const mine = isGroupUser(message)
   const [picking, setPicking] = useState(false)
   // You put 表情回应 on what the companions said here.
   const reactable = !mine && message.external_id.startsWith('app:') && !message.recalled_at
@@ -101,7 +100,7 @@ const GroupBubble = memo(function GroupBubble({
         mine ? (
           <MeGlyph />
         ) : (
-          <BotGlyph name={member.name} id={member.bot_id} size="chat" />
+          <BotGlyph name={member?.name ?? message.sender_name} id={member?.bot_id} size="chat" />
         )
       ) : (
         <span aria-hidden className="w-10 shrink-0" />
@@ -122,7 +121,7 @@ const GroupBubble = memo(function GroupBubble({
             onClose={() => setPicking(false)}
           />
         )}
-        {first && !mine && <span className="px-1 pb-0.5 text-xs text-muted-foreground">{member.name}</span>}
+        {first && !mine && <span className="px-1 pb-0.5 text-xs text-muted-foreground">{member?.name ?? message.sender_name}</span>}
         {sticker ? (
           <Picture
             src={stickerImage(sticker.id)}
@@ -181,9 +180,6 @@ const GroupBubble = memo(function GroupBubble({
 
 type Sent = { key: number; text: string; words: string; thumbs: string[]; files: string[] }
 
-const seen = new Map<number, Message[]>()
-const memberOfIsNone = (m: Message, bySelf: ReadonlyMap<string, GroupMember>) => !m.from_self && !bySelf.has(m.sender_id)
-
 export function GroupConversation({
   group,
   onSettings,
@@ -198,12 +194,9 @@ export function GroupConversation({
 }) {
   const subscribe = useSubscribe()
   const channel = group.view
-  const bySelf = useMemo(() => new Map(group.members.map((m) => [selfId(m.bot_id), m])), [group.members])
-  const viewer = group.members[0] ?? null
-  const [messages, setMessages] = useState<Message[] | null>(() => (channel ? (seen.get(channel) ?? null) : null))
+  const viewer = group.members.find((member) => member.channel_id === channel) ?? null
   const [arrived, setArrived] = useState<ReadonlySet<number>>(new Set())
   const [draft, setDraft] = useState('')
-  const [pending, setPending] = useState<Sent[]>([])
   const [sending, setSending] = useState(false)
   // Put by the box, sent together with the words: one message for everyone.
   const [pictures, setPictures] = useState<Staged[]>([])
@@ -222,84 +215,25 @@ export function GroupConversation({
   const scroller = useRef<HTMLDivElement>(null)
   const placed = useRef(false)
   const atEnd = useRef(true)
+  const { messages, pending, setPending, nextKey, acknowledge, feedError } = useConversationFeed<Sent>(channel, (last) => {
+    if (last && !isGroupUser(last)) setWaitingSince(null)
+  })
   const rows = useMemo(() => rowsOf((messages ?? []).slice(-120)), [messages])
-
-  useEffect(() => {
-    if (channel === null) return
-    let cancelled = false
-    getJson<Message[]>(`/api/channels/${channel}/messages?limit=200`).then(
-      (found) => !cancelled && (seen.set(channel, found), setMessages(found)),
-      (e: Error) => !cancelled && setNote(`聊天记录没读出来，过一会儿再试试（${e.message}）`),
-    )
-    return () => {
-      cancelled = true
-    }
-  }, [channel])
 
   useEffect(
     () =>
       subscribe((item) => {
-        if (item.kind === 'reconnected') {
-          if (channel === null) return
-          // The live connection was away: read the newest again, so nothing said meanwhile is missing.
-          getJson<Message[]>(`/api/channels/${channel}/messages?limit=200`).then(
-            (fresh) => {
-              const last = fresh.at(-1)
-              if (last && (last.from_self || bySelf.has(last.sender_id))) setWaitingSince(null)
-              const yours = new Set(fresh.filter((m) => !m.from_self && !bySelf.has(m.sender_id)).map((m) => m.text))
-              setPending((list) => list.filter((p) => !yours.has(p.text)))
-              setMessages((current) => {
-                const next = caughtUp(current, fresh)
-                if (next) seen.set(channel, next)
-                return next
-              })
-            },
-            () => {}, // still away: the next reconnection tries again
-          )
-          return
-        }
-        if (item.kind === 'reaction') {
-          if (item.channelId !== channel) return
-          setMessages((current) => {
-            if (!current) return current
-            const next = current.map((m) => (m.id === item.messageId ? { ...m, reactions: item.reactions } : m))
-            seen.set(channel, next)
-            return next
-          })
-          return
-        }
-        if (item.kind === 'edited') {
-          // 上下文管理 changed it on the console: shown as it is now, nothing else happens.
-          const changed = item.message
-          if (changed.channel_id !== channel) return
-          setMessages((current) => {
-            if (!current) return current
-            const next = current.map((m) => (m.id === changed.id ? { ...changed, reactions: m.reactions } : m))
-            seen.set(changed.channel_id, next)
-            return next
-          })
-          return
-        }
         if (item.kind !== 'message' && item.kind !== 'recall') return
         const message = item.message
         if (message.channel_id !== channel) return
-        const fromMember = message.from_self || bySelf.has(message.sender_id)
+        const fromMember = !isGroupUser(message)
         if (fromMember) setWaitingSince(null)
-        else setPending((list) => list.filter((p) => p.text !== message.text))
-        setMessages((current) => {
-          if (!current) return current
-          const next = current.some((m) => m.id === message.id)
-            ? current.map((m) => (m.id === message.id ? { ...message, reactions: m.reactions } : m))
-            : [...current, message]
-          seen.set(message.channel_id, next)
-          return next
-        })
         if (item.kind === 'message') {
           setArrived((ids) => new Set(ids).add(message.id))
           if (!atEnd.current && fromMember) setAway((n) => n + 1)
         }
       }),
-    [subscribe, channel, bySelf],
+    [subscribe, channel],
   )
 
   useEffect(() => {
@@ -319,9 +253,6 @@ export function GroupConversation({
     if (atEnd.current) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
   }, [messages, pending, waitingSince])
 
-  const memberOf = (m: Message): GroupMember | null =>
-    m.from_self ? viewer : (bySelf.get(m.sender_id) ?? null)
-
   const takeBack = useCallback(
     async (message: Message) => {
       await sendJson('DELETE', `/api/desk/groups/${group.id}/messages/${message.id}`)
@@ -339,17 +270,18 @@ export function GroupConversation({
     },
     [group.id],
   )
-  const lastMine = useMemo(() => messages?.findLast((m) => memberOfIsNone(m, bySelf) && !m.recalled_at)?.id, [messages, bySelf])
+  const lastMine = useMemo(() => messages?.findLast((m) => isGroupUser(m) && !m.recalled_at)?.id, [messages])
 
   const post = async (body: { text: string } | { sticker_id: number }) => {
     setNote('')
-    const mine = 'text' in body ? { key: Date.now(), text: body.text, words: body.text, thumbs: [], files: [] } : null
+    const mine = 'text' in body ? { key: nextKey(), text: body.text, words: body.text, thumbs: [], files: [] } : null
     if (mine) {
       setPending((list) => [...list, mine])
       setDraft('')
     }
     try {
-      await sendJson('POST', `/api/desk/groups/${group.id}/messages`, body)
+      const receipt = await sendJson<Receipt>('POST', `/api/desk/groups/${group.id}/messages`, body)
+      if (mine) acknowledge(mine.key, receipt)
       setWaitingSince(Date.now())
     } catch (e) {
       if (mine) {
@@ -368,7 +300,7 @@ export function GroupConversation({
     const [shots, papers] = [pictures, files]
     const titles = papers.map((s) => s.file.name)
     const mine: Sent = {
-      key: Date.now(),
+      key: nextKey(),
       text: lineOf(shots.length, text, titles),
       words: text,
       thumbs: shots.map((s) => s.thumb),
@@ -389,11 +321,12 @@ export function GroupConversation({
         kept.current.set(s.file, known)
         placed.push({ name: known.name, title: known.title })
       }
-      const done = await sendJson<{ problems: string[] }>('POST', `/api/desk/groups/${group.id}/messages`, {
+      const done = await sendJson<Receipt & { problems: string[] }>('POST', `/api/desk/groups/${group.id}/messages`, {
         text,
         pictures: names,
         files: placed,
       })
+      acknowledge(mine.key, done)
       if (done.problems.length) setNote(done.problems.join('；'))
       setWaitingSince(Date.now())
     } catch (e) {
@@ -501,6 +434,7 @@ export function GroupConversation({
           }}
           className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain pt-2 pb-4 [scrollbar-gutter:stable]"
         >
+          {feedError && <p role="alert" className="px-4 py-2 text-sm text-destructive">{feedError}</p>}
           {messages?.length === 0 && (
             <div className="flex flex-col items-center gap-3 px-4 py-12 text-center text-sm text-muted-foreground">
               <GroupGlyph group={group} size="lg" />
@@ -519,7 +453,7 @@ export function GroupConversation({
                 <GroupBubble
                   key={row.key}
                   message={row.message}
-                  member={memberOf(row.message)}
+                  member={groupSpeaker(group, row.message)}
                   first={row.first}
                   fresh={arrived.has(row.message.id)}
                   last={row.message.id === lastMine}
